@@ -6,6 +6,7 @@ import { Buffer } from "node:buffer";
 export const BODY_LIMIT = 50_000;
 
 export interface AttachmentMeta {
+  attachment_id: string;
   filename: string;
   mime: string;
   size: number | null;
@@ -52,7 +53,7 @@ function toBodyPart(node: MessageStructureObject): BodyPart {
   };
 }
 
-/** Attachment names, types, and sizes. Content is never downloaded by this server. */
+/** Only these leaves may be read by get_attachment. */
 export function listAttachments(
   root: MessageStructureObject | undefined,
 ): AttachmentMeta[] {
@@ -61,6 +62,7 @@ export function listAttachments(
   walkLeaves(root, (node) => {
     if (!isAttachment(node)) return;
     out.push({
+      attachment_id: node.part ?? "1",
       filename: attachmentName(node),
       mime: node.type.toLowerCase(),
       size: typeof node.size === "number" ? node.size : null,

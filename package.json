@@ -25,6 +25,7 @@
     "iconv-lite": "^0.7.3",
     "imapflow": "^2.4.0",
     "jose": "^6.2.12",
+    "unpdf": "^3.1.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {

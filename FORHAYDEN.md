@@ -71,7 +71,7 @@ The most important file to understand is `src/mcp/tool.ts`. Every tool, now and 
 
 **Dynamic client registration stays on, and Client ID Metadata Documents are on too.** The MCP spec from July 2026 prefers the newer CIMD method, but clients in the wild still register dynamically. Supporting both costs one config line each.
 
-**Two-phase send.** Email bodies are attacker-controlled text that a model will read. A hostile message could tell the assistant to forward your inbox somewhere. So send tools only prepare a preview and a five-minute token; nothing leaves until you confirm. Permanent delete and attachment download simply do not exist as tools. The safest capability is the one you never built.
+**Two-phase send.** Email bodies are attacker-controlled text that a model will read. A hostile message could tell the assistant to forward your inbox somewhere. So send tools only prepare a preview and a five-minute token; nothing leaves until you confirm. The assistant can read supported attachments as untrusted input. It cannot forward files or permanently delete messages.
 
 ## Lessons learned
 

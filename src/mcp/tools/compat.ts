@@ -58,7 +58,7 @@ export function registerCompatTools(server: McpServer, deps: ToolDeps): void {
       title: "Fetch (connector alias)",
       description:
         "Fetch one search result by id ('FOLDER:uid') in the shape ChatGPT connectors expect: " +
-        "{id, title, text, url, metadata}. Same content as get_message. Attachment contents are never included.",
+        "{id, title, text, url, metadata}. Use get_message for attachment IDs, then get_attachment to read supported files.",
       inputSchema: {
         id: z.string().regex(ID_RE, "id must look like FOLDER:uid"),
       },

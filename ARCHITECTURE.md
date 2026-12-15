@@ -1,6 +1,6 @@
 # yahoo-mcp — Architecture Spec
 
-Remote MCP server exposing a single Yahoo Mail account to multiple AI clients with Gmail-connector-parity permissions.
+Remote MCP server exposing a single Yahoo Mail account to multiple AI clients with scoped permissions.
 
 **Tier-1 clients (tested before each release):** claude.ai web/mobile, Claude Desktop, Claude Code, ChatGPT web/mobile, OpenAI Codex CLI.
 **Tier-2 (should work, verified once):** Cursor, Windsurf, any client that speaks Streamable HTTP + OAuth 2.1 with DCR. Google Antigravity CLI is not planned at this time (operator decision, 2026-10-07); its notes below are kept for reference.
@@ -16,7 +16,7 @@ Status: **all seven milestones built.** Verified live from Claude Code, claude.a
 **Goals**
 - One HTTPS endpoint, one OAuth flow, every client connects the same way.
 - Works from claude.ai on a phone (this rules out anything stdio/local).
-- Permission surface mirrors Anthropic's Gmail connector: read, draft, organize, send-with-approval. No attachment content, no permanent delete.
+- Read mail and supported attachments, draft, organize, send with approval. No permanent delete.
 - Single user (the operator). No multi-tenant concerns.
 - Cheap: target $0/mo on free tiers, ceiling ~$5/mo.
 - Portfolio-quality: typed, tested, audited.
@@ -25,7 +25,7 @@ Status: **all seven milestones built.** Verified live from Claude Code, claude.a
 - Multiple mailboxes / multiple users
 - XOAUTH2 to Yahoo (app password only)
 - IMAP IDLE / push
-- Attachment download
+- Attachment forwarding or public download links
 - Calendar
 
 ---
@@ -144,9 +144,9 @@ export default new OAuthProvider({
 
 ---
 
-## 5. Tool manifest (Gmail-connector parity)
+## 5. Tool manifest
 
-Reference: Anthropic's Gmail connector = search/read, drafts, labels/threads, attachment *metadata* only, send/reply/forward with approval by default. No permanent delete. Map to IMAP:
+Reference: Anthropic's Gmail connector = search/read, drafts, labels/threads, attachment reading in this fork, send/reply/forward with approval by default. No permanent delete. Map to IMAP:
 
 ### 5.1 Read (`mail.read`)
 
@@ -154,7 +154,8 @@ Reference: Anthropic's Gmail connector = search/read, drafts, labels/threads, at
 |---|---|---|
 | `search_messages` | `query?, from?, to?, subject?, since?, before?, unread_only?, flagged_only?, folder="INBOX" (one path or a list of up to 10), limit=20, offset=0` | `{ messages: [{uid, folder, from, to, cc?, subject, date, flags?, unread, flagged, has_attachments, size}], total, has_more }` — headers only, never bodies; `total` is `null` when unknown (see §6). With several folders: `{ folders: [{folder, total, has_more}], messages }`, each folder searched in turn on one connection with `limit`/`offset` applied per folder and the rows merged newest first. `cc` and `flags` are omitted when empty; `flags` never repeats `\Seen`/`\Flagged` (the booleans) and never carries Yahoo's `$Junk`/`$NotJunk` classifier marks |
 | `top_senders` | the same filters, `folder="INBOX", group_by="address"\|"domain", limit=20` | `{ scanned, total, complete, senders_total, senders: [{sender, name \| addresses, count, unread, latest: {uid, subject, date}}] }` — one call aggregates the newest matching messages (at most 2000, envelopes only) by sender; `complete` is `false` when the scan stopped at that cap, so `since` narrows to an exact period. `domain` grouping is the unit Yahoo mail filters route on |
-| `get_message` | `uid, folder="INBOX", format="text"\|"html"` | headers + body + `attachments: [{filename, mime, size}]` (no content) |
+| `get_message` | `uid, folder="INBOX", format="text"\|"html"` | headers + body + `attachments: [{attachment_id, filename, mime, size}]` (no content) |
+| `get_attachment` | `uid, attachment_id, folder="INBOX", page=1, offset=0` | JPEG/PNG image block or PDF/plain text/CSV as a JSON text block. At most 16,000 UTF-16 units per chunk within one page. Use `next` for continuation. |
 | `get_thread` | `uid, folder="INBOX", include_bodies=false` | messages in the same conversation, oldest first. Uses the server-side OBJECTID `THREADID` when Yahoo provides one, else the References / In-Reply-To chain. `include_bodies` adds plain-text bodies (first 20 messages, 20 KB each) so a thread can be summarised in one call |
 | `list_folders` | — | `[{path, delimiter, special_use?, messages, unread}]` — counts come with the listing through LIST-STATUS, one round trip for the whole mailbox |
 | `list_drafts` | `limit=20` | same shape as `search_messages` over Drafts |
@@ -201,7 +202,7 @@ Rules:
 - After a successful send the rendered message is `APPEND`ed to the `\\Sent` special-use folder with `\\Seen`, because Yahoo does not file SMTP sends itself. A failure there is reported as `saved_to_sent: false`, not as a failed send.
 
 ### 5.5 Explicitly not exposed
-`get_attachment`, `expunge`, `delete_folder`, `rename_folder`, raw `set_flags`, `create_folder`, account management, anything that reads another mailbox.
+`expunge`, `delete_folder`, `rename_folder`, raw `set_flags`, `create_folder`, account management, anything that reads another mailbox.
 
 ### 5.6 Tool annotations (MCP `ToolAnnotations`)
 
@@ -230,6 +231,10 @@ Phase-1 send tools are deliberately *not* destructive — they only write a D1 r
 - Yahoo specifics: host `imap.mail.yahoo.com:993` `secure:true`; special-use folders are `Archive`, `Bulk Mail`, `Draft`, `Sent`, `Trash` — resolve via `list()` special-use flags, don't hardcode names. Yahoo does support `MOVE`.
 - Timeouts: 15s connect, 30s per op. Surface IMAP errors as MCP tool errors with a stable `code`.
 - Body handling: prefer `text/plain`; if only HTML, run through a sanitizer and produce text. Cap body at 50 KB in responses; note truncation.
+
+Attachment reads validate the exact MIME leaf against BODYSTRUCTURE and use UID-based ImapFlow download (BODY.PEEK). The decoded stream is limited to 5 MiB plus one overflow detection byte. Each call fetches only that part, without caching it or logging content. unpdf extracts one page locally, retaining Unicode and line breaks. Reading order depends on PDF font maps and layout. Empty pages may be scans. Workers lacks the canvas required for page rendering. Extracting individual embedded images can omit text, overlays and transformations, and decoding every image can exhaust memory.
+
+[Workers Free limits](https://developers.cloudflare.com/workers/platform/limits/) include 10 ms CPU per HTTP request and 128 MB per isolate. Large image serialization, PDF parsing and repeated downloads can exceed these budgets even below the file cap. Pagination bounds response text, not PDF decompression or parsing costs. Local workerd does not enforce production CPU limits.
 
 `lib/smtp.ts`
 - A ~200-line SMTP client of our own over `node:tls` to `smtp.mail.yahoo.com:465`: EHLO, AUTH PLAIN, MAIL FROM, RCPT TO, DATA (dot-stuffed), QUIT, with per-step timeouts and stable error codes (`SMTP_AUTH_FAILED`, `SMTP_RECIPIENT_REJECTED`, `SMTP_MESSAGE_REJECTED`, `SMTP_CONNECT_FAILED`). `nodemailer` was tried first and could not open a connection from Workers, locally or on the edge, while raw `node:tls` to the same port works; the IMAP side had already proven that primitive, so the sender stays on it and off a 1 MB dependency. `verifySmtp()` (connect, EHLO, AUTH, QUIT) exists for probes.
@@ -328,7 +333,7 @@ Tests run in plain vitest rather than `@cloudflare/vitest-pool-workers`: the too
 
 - Yahoo app password is the only long-lived secret; it never leaves Worker secrets. Rotate by `wrangler secret put`.
 - Every MCP request is Bearer-authenticated by the OAuth layer; the tool handler never sees an unauthenticated call.
-- Prompt injection is the primary threat model (email bodies are attacker-controlled input read by the model). Mitigations: send is two-phase (a single-use confirm token bound to the client; the human approval itself is enforced by the client's tool prompt, since `confirm_send` is annotated destructive); no attachment content; no permanent delete; `SEND_ENABLED` kill switch; audit log ties every write to a `client_id`.
+- Prompt injection is the primary threat model (email bodies are attacker-controlled input read by the model). Mitigations: send is two-phase (a single-use confirm token bound to the client; the human approval itself is enforced by the client's tool prompt, since `confirm_send` is annotated destructive); untrusted attachment content, no file forwarding; no permanent delete; `SEND_ENABLED` kill switch; audit log ties every write to a `client_id`.
 - A present `Origin` on `/mcp` must match our origin or the allowlist; server-side clients send none and are accepted.
 - Consent page is behind Cloudflare Access; a stolen OAuth client cannot complete a grant without the operator's identity.
 - Rate limit `/token` and `/register` (Workers Rate Limiting bindings, free): 30 and 5 requests per minute per connecting IP, HTTP 429 with `Retry-After` beyond that (`src/lib/ratelimit.ts`). Both are the only endpoints an anonymous caller can POST to. The key for an IPv6 caller is its /64 prefix, so one allocation cannot rotate through addresses to dodge the limit.
@@ -395,7 +400,10 @@ Every tool error is returned as `CODE: message` in a single text content item wi
 | Code | Meaning | Typical cause |
 |---|---|---|
 | `INVALID_ARGUMENT` | an argument failed validation beyond the JSON schema | bad date, bad email address, malformed id |
-| `NOT_FOUND` | no message with that uid in that folder | stale uid after a move, wrong folder |
+| `ATTACHMENT_TOO_LARGE` | decoded stream exceeds 5 MiB | large file |
+| `UNSUPPORTED_ATTACHMENT` | MIME type outside allowlist | archive or attached email |
+| `INVALID_ATTACHMENT` | invalid content or encoding | encrypted PDF or mismatched image signature |
+| `NOT_FOUND` | no matching message or attachment | stale uid after a move, wrong folder |
 | `FOLDER_NOT_FOUND` | Yahoo reported no folder with the needed special-use flag | unusual account layout |
 | `NO_RECIPIENT` | a reply has nobody to go to | original has no usable address |
 | `IMAP_AUTH_FAILED` | Yahoo rejected the app password | revoked or mistyped app password |

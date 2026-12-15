@@ -57,7 +57,7 @@ export type Scope = (typeof SCOPES)[number];
 
 export const SCOPE_TEXT: Record<Scope, string> = {
   "mail.read":
-    "Search and read messages, threads, folders, and attachment names (never attachment contents)",
+    "Search and read messages, threads, folders, and supported attachment contents (PDF, JPEG, PNG, plain text and CSV up to 5 MiB)",
   "mail.draft":
     "Create, edit, and delete drafts (a deleted draft goes to Trash, never expunged)",
   "mail.organize":
