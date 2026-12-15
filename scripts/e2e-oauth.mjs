@@ -193,7 +193,7 @@ log("tools:", tools.tools.map((t) => `${t.name}${t.annotations?.readOnlyHint ? "
     body: JSON.stringify({ jsonrpc: "2.0", id: 999, method: "tools/list", params: {} }),
   });
   const roTools = (await roList.json()).result.tools.map((t) => t.name);
-  const writes = roTools.filter((n) => !/^(list_folders|search_messages|top_senders|get_message|get_thread|list_drafts|search|fetch)$/.test(n));
+  const writes = roTools.filter((n) => !/^(list_folders|search_messages|top_senders|get_message|get_attachment|get_thread|list_drafts|search|fetch)$/.test(n));
   if (writes.length) fail(`read-only grant exposes write tools: ${writes.join(", ")}`);
   log(`scope gating ok: read-only grant sees ${roTools.length} tools, none that write`);
 }

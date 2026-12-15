@@ -203,6 +203,19 @@ export class FakeImapFlow {
       .map((m) => this.project(m, query));
   }
 
+  async download(uid: string, part: string, options: { uid: boolean; maxBytes: number }) {
+    FakeImapFlow.calls.push(`download:${uid}:${part}:${options.uid}:${options.maxBytes}`);
+    const message = this.selected?.messages.find(m => m.uid === Number(uid));
+    const data = message?.parts?.[part];
+    if (data === undefined) return {};
+    const bytes = Buffer.from(data).subarray(0, options.maxBytes);
+    async function* chunks() {
+      for (let i = 0; i < bytes.length; i += 65536)
+        yield bytes.subarray(i, i + 65536);
+    }
+    return { content: chunks() };
+  }
+
   async fetchOne(
     seq: string | number,
     query: FetchQueryObject,

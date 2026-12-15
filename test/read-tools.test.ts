@@ -39,6 +39,7 @@ describe("tools/list", () => {
     const { tools } = await h.client.listTools();
     const names = tools.map((t) => t.name);
     const readTools = [
+      "get_attachment",
       "get_message",
       "get_thread",
       "list_drafts",
@@ -271,8 +272,8 @@ describe("get_message", () => {
       body: "Please find invoice 0042 attached.",
       truncated: false,
       attachments: [
-        { filename: "invoice-0042.pdf", mime: "application/pdf", size: 48_211 },
-        { filename: "logo.png", mime: "image/png", size: 2_048 },
+        { attachment_id: "2", filename: "invoice-0042.pdf", mime: "application/pdf", size: 48_211 },
+        { attachment_id: "3", filename: "logo.png", mime: "image/png", size: 2_048 },
       ],
     });
     expect(FakeImapFlow.calls.some((c) => c.startsWith(`bodyPart:102:1.1:0:${IMAP_CHUNK_BYTES}`))).toBe(true);

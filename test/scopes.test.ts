@@ -13,6 +13,7 @@ const READ_TOOLS = [
   "list_folders",
   "search_messages",
   "top_senders",
+  "get_attachment",
   "get_message",
   "get_thread",
   "list_drafts",
@@ -116,6 +117,15 @@ describe("the tool list follows the grant's scopes", () => {
     ).toEqual(
       [...READ_TOOLS, ...ORGANIZE_TOOLS, ...DRAFT_TOOLS, ...SEND_TOOLS].sort(),
     );
+  });
+
+  it("refuses attachment reads without mail.read before opening IMAP", async () => {
+    await toolNames(["mail.draft"]);
+    await refused(h!.client.callTool({
+      name: "get_attachment",
+      arguments: { uid: 102, attachment_id: "2" },
+    }));
+    expect(FakeImapFlow.calls).not.toContain("connect");
   });
 
   it("a tool outside the grant cannot be called by name and never opens an IMAP session", async () => {

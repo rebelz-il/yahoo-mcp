@@ -37,6 +37,7 @@ describe("tools/list annotations", () => {
         "delete_draft",
         "fetch",
         "flag_messages",
+        "get_attachment",
         "get_message",
         "get_thread",
         "list_drafts",

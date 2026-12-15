@@ -37,6 +37,11 @@ export const WRITE: ToolAnnotations = {
   openWorldHint: false,
 };
 
+/** Explicit opt-in for native MCP blocks. Ordinary results remain JSON. */
+export class ToolContent {
+  constructor(readonly content: CallToolResult["content"]) {}
+}
+
 export interface RunToolMeta {
   name: string;
   /** Read tools are audited at tool level only; write tools also record an args digest. */
@@ -72,6 +77,7 @@ export async function runTool(
       outcome: "ok",
       detail,
     });
+    if (data instanceof ToolContent) return { content: data.content };
     return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
   } catch (err) {
     const e = normalizeError(err);

@@ -22,23 +22,23 @@ The assistant never sees your Yahoo password. It gets a scoped OAuth token to *t
 
 ## Permissions
 
-Modeled on the Gmail connector in claude.ai (as of Aug 2026): search/read, drafts, labels/threads, attachment metadata only, and send/reply/forward gated behind approval.
+Modeled on the Gmail connector in claude.ai (as of Aug 2026): search/read, drafts, labels/threads, read-only access to supported attachments, and send/reply/forward gated behind approval.
 
 | Capability | Allowed | How it's enforced |
 |---|---|---|
 | Search and read messages and threads | ✅ | read tools |
-| See attachment names/sizes | ✅ | metadata only — attachment content is never downloaded |
+| See attachment names/sizes | ✅ | includes MIME part IDs for get_attachment |
 | Create, edit, delete drafts | ✅ | drafts live in your Yahoo Drafts folder |
 | Move, archive, trash, flag, mark read/unread | ✅ | trash = move to Trash folder; recoverable until Yahoo empties Trash on its own schedule (its help pages say after 7 days) |
 | Send, reply, forward | ⚠️ with approval | two-step: assistant shows a preview, sends only after you confirm; token expires in 5 min |
 | Permanently delete mail | ❌ | no such tool exists |
-| Download attachments | ❌ | no such tool exists |
+| Read attachments | ✅ | `mail.read` includes PDF text, plain text, CSV, JPEG and PNG up to 5 MiB. [Usage and limitations](README.md#reading-attachments-in-chatgpt) |
 | Create/delete folders | ❌ | not in v1 |
 | Read-only mode | switch | set `SEND_ENABLED=false` and all send tools disappear from every client |
 
 Every write action is logged with which AI client did it and when.
 
-**Why the approval step matters.** Email bodies are untrusted input. A malicious message could try to instruct the assistant to forward your inbox somewhere. The server never sends without a confirm token that the same client prepared within the last five minutes, and a token works once. Whether a human approved it is enforced by your client: `confirm_send` is marked destructive, so claude.ai, ChatGPT and Claude Code prompt before running it. Keep that prompt on. Nothing is permanently deleted and attachments are never downloaded, which bounds what a hijacked assistant can do.
+**Why the approval step matters.** Email bodies and attachments are untrusted input. A malicious message could try to instruct the assistant to forward your inbox somewhere. The server never sends without a confirm token that the same client prepared within the last five minutes, and a token works once. Whether a human approved it is enforced by your client: `confirm_send` is marked destructive, so claude.ai, ChatGPT and Claude Code prompt before running it. Keep that prompt on. Nothing is permanently deleted and attachments are never forwarded, which bounds what a hijacked assistant can do.
 
 ---
 

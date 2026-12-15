@@ -51,7 +51,7 @@ authApp.get("/", (c) =>
         </p>
         <p class="muted">
           Read, draft, organize, and send-with-approval. No attachment
-          downloads, no permanent delete.
+          forwarding, no permanent delete.
         </p>
         <p class="muted">
           Operator: <a href="${CONNECTIONS_PATH}">manage connected clients</a>.

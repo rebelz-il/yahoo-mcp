@@ -2,9 +2,9 @@
 
 A self-hosted [MCP](https://modelcontextprotocol.io) server that lets AI assistants read, organize, draft, and (with your approval) send email from a Yahoo Mail account. One HTTPS URL works for claude.ai on web and phone, Claude Desktop, Claude Code, ChatGPT, Codex CLI, and any other client that speaks Streamable HTTP with OAuth 2.1.
 
-Yahoo has no first-party connector in any of these tools. This fills the gap with the same permission model as Anthropic's Gmail connector: search and read, drafts, folders and flags, attachment metadata only, and send gated behind an explicit confirmation. No permanent delete of mail. No attachment downloads.
+Yahoo has no first-party connector in any of these tools. This fills the gap with scoped access to search and read mail, drafts, folders and flags, supported attachments, and send gated behind an explicit confirmation. No permanent delete of mail. Attachments cannot be forwarded.
 
-Runs as a single Cloudflare Worker on the free tier. Verified end to end against a live Yahoo mailbox from Claude Code, claude.ai, ChatGPT, and Codex CLI.
+Runs as a single Cloudflare Worker. Attachment processing can exceed Free CPU limits. The original mail tools were verified end to end against a live Yahoo mailbox from Claude Code, claude.ai, ChatGPT, and Codex CLI.
 
 - **What it does and how to connect each client:** [OVERVIEW.md](OVERVIEW.md)
 - **Design spec (auth, tool manifest, data, security, error codes):** [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -14,16 +14,26 @@ Runs as a single Cloudflare Worker on the free tier. Verified end to end against
 
 | Area | Tools |
 |---|---|
-| Read | `list_folders` (with message and unread counts), `search_messages` (one folder or several), `top_senders`, `get_message`, `get_thread`, `list_drafts`, plus `search` / `fetch` aliases for ChatGPT connectors |
+| Read | `list_folders` (with message and unread counts), `search_messages` (one folder or several), `top_senders`, `get_message`, `get_attachment`, `get_thread`, `list_drafts`, plus `search` / `fetch` aliases for ChatGPT connectors |
 | Organize | `move_messages`, `archive_messages`, `trash_messages`, `mark_read`, `mark_unread`, `flag_messages`, `unflag_messages` |
 | Draft | `create_draft`, `update_draft`, `delete_draft` |
 | Send, only when `SEND_ENABLED` is true | `send_message`, `reply_message`, `forward_message` prepare a preview and a five-minute token; `confirm_send` delivers and files a copy in Sent; `cancel_send` discards |
+
+### Reading attachments in ChatGPT
+
+Refresh the connector's tool list after updating the Worker. Ask ChatGPT to find the message and read a named file. For example, “Read the attached invoice and summarize page 2 in Hebrew.” Existing `mail.read` grants include this capability. Review those grants before rolling out the change.
+
+1. Call `get_message` and take the file's `attachment_id` (MIME part number, such as `2.1`).
+2. Call `get_attachment` with the same `uid`, `folder` (default `INBOX`) and `attachment_id`. Like the rest of the read tools, it leaves unread flags alone.
+3. JPEG and PNG arrive as MCP image blocks. PDF, plain text and CSV return JSON in a text block with `untrusted_text`. PDF pages start at 1. Repeat with the returned `next` fields until `next` is null. Each call downloads the part again. A PDF page without text returns a warning. No OCR or page rendering is available.
+
+The Worker processes up to 5 MiB of decoded data per file in memory. It creates no public links and sends content only to the authorized client. Treat everything in files as untrusted. Large images may exceed client response limits. See [Worker constraints](ARCHITECTURE.md#6-imap--smtp-layer).
 
 Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so clients that prompt before non-read-only tools do so at the right moments. Every write is audited in D1 with the client that made it.
 
 ## Security model in one paragraph
 
-Two layers. Cloudflare Access guards the consent page so only the operator's identity can approve a new client; each client then gets its own OAuth 2.1 grant and tokens, revocable individually from an operator console. The Yahoo app password lives only in Worker secrets. Email bodies are treated as untrusted input: sending is two-phase with a human in the loop, there is no permanent delete and no attachment download, `SEND_ENABLED=false` removes the send tools from every client at once, and the two unauthenticated OAuth endpoints are rate limited per IP. Details in [ARCHITECTURE.md](ARCHITECTURE.md) sections 4, 5.4, and 9.
+Two layers. Cloudflare Access guards the consent page so only the operator's identity can approve a new client; each client then gets its own OAuth 2.1 grant and tokens, revocable individually from an operator console. The Yahoo app password lives only in Worker secrets. Email bodies and attachments are treated as untrusted input: sending is two-phase with a human in the loop, there is no permanent delete and no attachment forwarding, `SEND_ENABLED=false` removes the send tools from every client at once, and the two unauthenticated OAuth endpoints are rate limited per IP. Details in [ARCHITECTURE.md](ARCHITECTURE.md) sections 4, 5.4, and 9.
 
 ## Run it
 

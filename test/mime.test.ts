@@ -66,8 +66,8 @@ describe("selectBodyParts", () => {
 describe("listAttachments", () => {
   it("reports attachment and inline non-text parts with names, types, sizes", () => {
     expect(listAttachments(MSG_MIXED.structure)).toEqual([
-      { filename: "invoice-0042.pdf", mime: "application/pdf", size: 48_211 },
-      { filename: "logo.png", mime: "image/png", size: 2_048 },
+      { attachment_id: "2", filename: "invoice-0042.pdf", mime: "application/pdf", size: 48_211 },
+      { attachment_id: "3", filename: "logo.png", mime: "image/png", size: 2_048 },
     ]);
   });
 
@@ -261,7 +261,7 @@ describe("an attached message is an attachment, not a body source", () => {
 
   it("lists the attached message with its filename, or message.eml", () => {
     expect(listAttachments(root)).toEqual([
-      { filename: "fwd.eml", mime: "message/rfc822", size: 4_000 },
+      { attachment_id: "2", filename: "fwd.eml", mime: "message/rfc822", size: 4_000 },
     ]);
     const unnamed = {
       type: "multipart/mixed",
