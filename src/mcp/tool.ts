@@ -39,7 +39,10 @@ export const WRITE: ToolAnnotations = {
 
 /** Explicit opt-in for native MCP blocks. Ordinary results remain JSON. */
 export class ToolContent {
-  constructor(readonly content: CallToolResult["content"]) {}
+  constructor(
+    readonly content: CallToolResult["content"],
+    readonly structuredContent?: CallToolResult["structuredContent"],
+  ) {}
 }
 
 export interface RunToolMeta {
@@ -77,7 +80,7 @@ export async function runTool(
       outcome: "ok",
       detail,
     });
-    if (data instanceof ToolContent) return { content: data.content };
+    if (data instanceof ToolContent) return { ...data };
     return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
   } catch (err) {
     const e = normalizeError(err);
