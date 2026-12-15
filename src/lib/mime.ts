@@ -53,6 +53,20 @@ function toBodyPart(node: MessageStructureObject): BodyPart {
   };
 }
 
+/** Keep transfer encoding internal, separate from public attachment metadata. */
+export function attachmentPart(
+  root: MessageStructureObject | undefined,
+  id: string,
+): (BodyPart & { filename: string }) | undefined {
+  if (!root) return;
+  let part: (BodyPart & { filename: string }) | undefined;
+  walkLeaves(root, (node) => {
+    if ((node.part ?? "1") === id && isAttachment(node))
+      part = { ...toBodyPart(node), filename: attachmentName(node) };
+  });
+  return part;
+}
+
 /** Only these leaves may be read by get_attachment. */
 export function listAttachments(
   root: MessageStructureObject | undefined,

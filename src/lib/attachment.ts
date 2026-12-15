@@ -1,7 +1,9 @@
 import type { ImapFlow } from "imapflow";
 import { Buffer } from "node:buffer";
 import { ToolError } from "./errors";
-import { listAttachments } from "./mime";
+import { createHash } from "node:crypto";
+import { downloadPdf } from "./pdf-download";
+import { attachmentPart } from "./mime";
 import { ToolContent } from "../mcp/tool";
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -100,9 +102,7 @@ export async function readAttachment(client: ImapFlow, args: Request) {
   );
   if (!msg || msg.uid !== args.uid)
     throw new ToolError("NOT_FOUND", "Message not found.");
-  const part = listAttachments(msg.bodyStructure).find(
-    (p) => p.attachment_id === args.attachment_id,
-  );
+  const part = attachmentPart(msg.bodyStructure, args.attachment_id);
   if (!part)
     throw new ToolError("NOT_FOUND", "Attachment not found on this message.");
   const { mime } = part;
@@ -129,12 +129,19 @@ export async function readAttachment(client: ImapFlow, args: Request) {
   if (args.format === "pdf" && args.offset) invalidPage();
   if (mime.startsWith("image/") && args.offset) invalidPage();
 
-  // BODYSTRUCTURE reports transfer-encoded size. Limit decoded bytes, with one
-  // extra byte so ImapFlow's truncation cannot look like a successful read.
-  const { content, meta } = await client.download(uid, part.attachment_id, {
-    uid: true,
-    maxBytes: MAX_BYTES + 1,
-  });
+  // Verify PDF transfer ranges before decoding. Other formats retain ImapFlow's
+  // decoder with a one-byte sentinel for the decoded size limit.
+  const pdf = mime === "application/pdf";
+  const hash = pdf ? createHash("sha256") : undefined;
+  const { content, meta } = pdf
+    ? {
+        content: downloadPdf(client, args.uid, part, MAX_BYTES),
+        meta: undefined,
+      }
+    : await client.download(uid, part.id, {
+        uid: true,
+        maxBytes: MAX_BYTES + 1,
+      });
   if (!content)
     throw new ToolError("NOT_FOUND", "Attachment no longer available.");
   // A small response must still enforce the limit on the entire file.
@@ -151,6 +158,7 @@ export async function readAttachment(client: ImapFlow, args: Request) {
     size += chunk.length;
     if (size > MAX_BYTES)
       throw new ToolError("ATTACHMENT_TOO_LARGE", "Attachment exceeds 5 MiB.");
+    hash?.update(chunk);
     if (slice) {
       if (start < signature.length)
         signature.set(chunk.subarray(0, signature.length - start), start);
@@ -162,6 +170,7 @@ export async function readAttachment(client: ImapFlow, args: Request) {
       chunks.push(chunk);
     }
   }
+  const integrity = { sha256: hash?.digest("hex"), total_bytes: size };
   if (slice) {
     if (signature.toString() !== "%PDF-")
       throw new ToolError("INVALID_ATTACHMENT", "Invalid PDF signature.");
@@ -170,7 +179,7 @@ export async function readAttachment(client: ImapFlow, args: Request) {
     return {
       filename: part.filename,
       mime_type: mime,
-      total_bytes: size,
+      ...integrity,
       base64_data: slice.toString("base64", 0, end - args.offset),
       offset: args.offset,
       next_offset: end < size ? end : null,
@@ -183,17 +192,20 @@ export async function readAttachment(client: ImapFlow, args: Request) {
     bytes.subarray(0, 5).toString() === "%PDF-"
   ) {
     if (args.format === "pdf")
-      return new ToolContent([
-        {
-          type: "resource",
-          resource: {
-            uri: `urn:uuid:${crypto.randomUUID()}`,
-            mimeType: mime,
-            blob: bytes.toString("base64"),
+      return new ToolContent(
+        [
+          {
+            type: "resource",
+            resource: {
+              uri: `urn:uuid:${crypto.randomUUID()}`,
+              mimeType: mime,
+              blob: bytes.toString("base64"),
+            },
           },
-        },
-      ]);
-    return pdfPage(bytes, args);
+        ],
+        integrity,
+      );
+    return { ...(await pdfPage(bytes, args)), ...integrity };
   }
   if (
     (mime === "image/png" &&

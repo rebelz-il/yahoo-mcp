@@ -288,3 +288,138 @@ it("rejects ambiguous pagination and invalid chunk sizes", async () => {
       (await h.call("get_attachment", { ...args, ...options })).raw.isError,
     ).toBe(true);
 });
+
+// 76-character MIME lines plus CRLF: one 64 KiB transfer window
+// decodes to exactly the prefix length seen in the Yahoo regression.
+function largePdf() {
+  const bytes = Buffer.alloc(1_071_952);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  bytes.write("%PDF-1.7\n");
+  bytes.write("%%EOF", bytes.length - 5);
+  const encoded = bytes
+    .toString("base64")
+    .match(/.{1,76}/g)!
+    .join("\r\n");
+  const msg = FakeImapFlow.folder("INBOX").messages[0];
+  msg.uid = 469506;
+  msg.parts!["2"] = encoded;
+  msg.structure.childNodes![1].encoding = "BASE64";
+  FakeImapFlow.reset([{ path: "Reciepts", messages: [msg] }]);
+  return {
+    bytes,
+    encoded,
+    request: { folder: "Reciepts", uid: msg.uid, attachment_id: "2" },
+  };
+}
+
+it("retries a missing encoded range and returns the identical complete PDF twice", async () => {
+  const { bytes, encoded, request } = largePdf();
+  expect(Buffer.from(encoded.slice(0, 65536), "base64")).toHaveLength(47892);
+  const sha256 = digest(bytes);
+  FakeImapFlow.emptyWindows.set("469506:2:60000", 1);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await h.client.callTool({
+      name: "get_attachment",
+      arguments: { ...request, format: "pdf" },
+    });
+    expect(result.structuredContent).toEqual({
+      sha256,
+      total_bytes: bytes.length,
+    });
+    const [block] = result.content as { resource: { blob: string } }[];
+    expect(Buffer.from(block.resource.blob, "base64").equals(bytes)).toBe(true);
+  }
+  expect(
+    FakeImapFlow.calls.filter((c) => c === "bodyPart:469506:2:60000:60000"),
+  ).toHaveLength(3);
+});
+
+it("reconstructs all default chunks, including offsets after the false EOF", async () => {
+  const { bytes, request } = largePdf();
+  const sha256 = digest(bytes);
+  const chunks: Buffer[] = [];
+  let offset = 0;
+  while (offset < bytes.length) {
+    const { data } = await h.call("get_attachment", {
+      ...request,
+      format: "base64",
+      offset,
+    });
+    const end = Math.min(offset + 49152, bytes.length);
+    expect(data).toMatchObject({
+      sha256,
+      offset,
+      total_bytes: bytes.length,
+      complete: end === bytes.length,
+      next_offset: end === bytes.length ? null : end,
+    });
+    const piece = Buffer.from(
+      (data as { base64_data: string }).base64_data,
+      "base64",
+    );
+    expect(piece.length).toBe(end - offset);
+    chunks.push(piece);
+    offset = end;
+  }
+  expect(digest(Buffer.concat(chunks))).toBe(sha256);
+});
+
+it.each(["default", "pdf", "base64"])(
+  "fails closed on a persistent gap in %s",
+  async (format) => {
+    const { request } = largePdf();
+    FakeImapFlow.emptyWindows.set("469506:2:60000", 2);
+    const { data, raw } = await h.call("get_attachment", {
+      ...request,
+      format,
+      offset: format === "base64" ? 49152 : 0,
+    });
+    expect(raw.isError).toBe(true);
+    expect(data).toMatch(/^IMAP_FETCH_INCOMPLETE/);
+    expect(raw.structuredContent).toBeUndefined();
+    expect(h.db.rows.at(-1)?.outcome).toBe("error");
+  },
+);
+
+it("decodes quoted-printable escapes split across windows before hashing", async () => {
+  const prefix = "%PDF-" + "a".repeat(59994);
+  attach("application/pdf", prefix + "=FF=\r\nend");
+  FakeImapFlow.folder("INBOX").messages[0].structure.childNodes![1].encoding =
+    "quoted-printable";
+  const { data } = await h.call("get_attachment", {
+    ...args,
+    format: "base64",
+    offset: 59999,
+  });
+  expect(data).toMatchObject({
+    sha256: digest(Buffer.from(prefix + "\xffend", "latin1")),
+    base64_data: "/2VuZA==",
+    complete: true,
+  });
+});
+
+it.each([-1, 1])(
+  "rejects a mismatched declared transfer size (%i)",
+  async (delta) => {
+    const bytes = attachmentPdf();
+    attach("application/pdf", bytes);
+    const original = FakeImapFlow.prototype.fetchOne;
+    const spy = vi
+      .spyOn(FakeImapFlow.prototype, "fetchOne")
+      .mockImplementation(async function (this: FakeImapFlow, uid, query) {
+        const row = await original.call(this, uid, query);
+        if (row && row.bodyStructure)
+          row.bodyStructure!.childNodes![1].size = bytes.length + delta;
+        return row;
+      });
+    try {
+      const { data } = await h.call("get_attachment", {
+        ...args,
+        format: "base64",
+      });
+      expect(data).toMatch(/^IMAP_FETCH_INCOMPLETE/);
+    } finally {
+      spy.mockRestore();
+    }
+  },
+);
