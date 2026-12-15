@@ -423,3 +423,79 @@ it.each([-1, 1])(
     }
   },
 );
+
+it.each([
+  "Invoice Receipt-1234-signed.pdf",
+  "example_inv.12345678.PDF",
+  "shop_12345o.Pdf",
+])("reads a generic %s in all three formats", async (filename) => {
+  const pdf = attachmentPdf();
+  attach("application/octet-stream", pdf.toString("base64"));
+  const part =
+    FakeImapFlow.folder("INBOX").messages[0].structure.childNodes![1];
+  part.dispositionParameters = { filename };
+  part.encoding = "base64";
+  const integrity = { total_bytes: pdf.length, sha256: digest(pdf) };
+
+  const text = await h.call("get_attachment", args);
+  expect(text.data).toMatchObject({ ...integrity, untrusted_text: "שלום" });
+
+  const direct = await h.client.callTool({
+    name: "get_attachment",
+    arguments: { ...args, format: "pdf" },
+  });
+  expect(direct.structuredContent).toEqual(integrity);
+  expect(direct.content).toMatchObject([
+    {
+      type: "resource",
+      resource: { mimeType: "application/pdf", blob: pdf.toString("base64") },
+    },
+  ]);
+
+  const chunk = await h.call("get_attachment", {
+    ...args,
+    format: "base64",
+    offset: 10,
+  });
+  expect(chunk.data).toMatchObject({
+    ...integrity,
+    filename,
+    mime_type: "application/pdf",
+    base64_data: pdf.subarray(10).toString("base64"),
+    complete: true,
+  });
+});
+
+it.each(["default", "pdf", "base64"])(
+  "rejects a misleading .PDF filename in %s mode",
+  async (format) => {
+    attach("application/octet-stream", "invalid%PDF-1.7");
+    const part =
+      FakeImapFlow.folder("INBOX").messages[0].structure.childNodes![1];
+    part.dispositionParameters = { filename: "fake.PDF" };
+    const { data, raw } = await h.call("get_attachment", {
+      ...args,
+      format,
+      offset: format === "base64" ? 7 : 0,
+    });
+    expect(raw.isError).toBe(true);
+    expect(data).toMatch(/^INVALID_ATTACHMENT/);
+  },
+);
+
+it.each([
+  ["application/octet-stream", "invoice.pdf.exe"],
+  ["application/octet-stream", "invoice"],
+  ["application/zip", "invoice.pdf"],
+])("keeps %s named %s outside the PDF fallback", async (mime, filename) => {
+  attach(mime, attachmentPdf());
+  const part =
+    FakeImapFlow.folder("INBOX").messages[0].structure.childNodes![1];
+  part.dispositionParameters = { filename };
+  expect((await h.call("get_attachment", args)).data).toMatch(
+    /^UNSUPPORTED_ATTACHMENT/,
+  );
+  expect(FakeImapFlow.calls.some((c) => /^(download|bodyPart):/.test(c))).toBe(
+    false,
+  );
+});
