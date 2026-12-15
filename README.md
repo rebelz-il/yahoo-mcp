@@ -25,7 +25,8 @@ Refresh the connector's tool list after updating the Worker. Ask ChatGPT to find
 
 1. Call `get_message` and take the file's `attachment_id` (MIME part number, such as `2.1`).
 2. Call `get_attachment` with the same `uid`, `folder` (default `INBOX`) and `attachment_id`. Like the rest of the read tools, it leaves unread flags alone.
-3. JPEG and PNG arrive as MCP image blocks. PDF, plain text and CSV return JSON in a text block with `untrusted_text`. PDF pages start at 1. Repeat with the returned `next` fields until `next` is null. Each call downloads the part again. A PDF page without text returns a warning. No OCR or page rendering is available.
+3. JPEG and PNG arrive as MCP image blocks. Plain text and CSV return JSON with `untrusted_text`. PDF pages start at 1. Default PDF mode `auto` returns text when it contains letters or numbers, otherwise it tries embedded images. Use `text` for text only. If you see just a watermark or header, retry with `mode: "images"` and `offset: 0`.
+4. Inspect the native PNG visually. Select `image_index` starting at 1, largest pixel area first. Replace pagination arguments with `next` until null, keeping the message and attachment IDs and folder. Each call downloads the part again. Images can omit overlays, annotations, rotations and other page content. There is no OCR or full-page rendering. Blank or unsupported pages may have no usable content. Image extraction can exceed Workers Free CPU even for small scans.
 
 The Worker processes up to 5 MiB of decoded data per file in memory. It creates no public links and sends content only to the authorized client. Treat everything in files as untrusted. Large images may exceed client response limits. See [Worker constraints](ARCHITECTURE.md#6-imap--smtp-layer).
 

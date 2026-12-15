@@ -1,3 +1,4 @@
+import { deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FakeImapFlow } from "./helpers/fake-imap";
 import { attachmentPdf, MSG_MIXED } from "./helpers/fixtures";
@@ -37,7 +38,11 @@ it("reads Hebrew from one PDF page at a time and identifies scans", async () => 
     untrusted_text: "שלום",
     next: { page: 2, offset: 0 },
   });
-  const second = await h.call("get_attachment", { ...args, page: 2 });
+  const second = await h.call("get_attachment", {
+    ...args,
+    page: 2,
+    mode: "text",
+  });
   expect(second.data).toMatchObject({
     page: 2,
     next: null,
@@ -165,4 +170,92 @@ it("does not leak damaged document bytes in errors, logs or audit rows", async (
     warn.mockRestore();
     log.mockRestore();
   }
+});
+
+const scan = (w: number, h: number) =>
+  `q 100 0 0 100 10 10 cm BI /W ${w} /H ${h} /BPC 8 /CS /G ID ${"A".repeat(Math.min(4096, w * h))} EI Q`;
+const pageTwo = { ...args, page: 2 };
+
+it("automatically returns a native PNG for a scan after a digital page", async () => {
+  attach("application/pdf", attachmentPdf(scan(20, 30)));
+  const { data, raw } = await h.call("get_attachment", pageTwo);
+  expect(data).toMatchObject({
+    page: 2,
+    pages: 2,
+    image_index: 1,
+    image_count: 1,
+    width: 20,
+    height: 30,
+    next: null,
+    warning: expect.stringContaining("overlays"),
+  });
+  expect(raw.content[1]).toMatchObject({
+    type: "image",
+    mimeType: "image/png",
+    data: expect.stringMatching(/^iVBOR/),
+  });
+});
+
+it("forces images past a digital header and returns scans before logos", async () => {
+  attach(
+    "application/pdf",
+    attachmentPdf(
+      "BT /F 14 Tf 20 100 Td (ABCD) Tj ET " + scan(4, 4) + " " + scan(24, 30),
+    ),
+  );
+  expect((await h.call("get_attachment", pageTwo)).data).toMatchObject({
+    untrusted_text: "שלום",
+  });
+  const forced = { ...pageTwo, mode: "images" };
+  const first = await h.call("get_attachment", forced);
+  expect(first.data).toMatchObject({
+    width: 24,
+    image_count: 2,
+    next: { page: 2, image_index: 2 },
+  });
+  expect(
+    (await h.call("get_attachment", { ...forced, image_index: 2 })).data,
+  ).toMatchObject({ width: 4, next: null });
+  expect(
+    (await h.call("get_attachment", { ...forced, image_index: 3 })).data,
+  ).toMatch(/INVALID_ARGUMENT/);
+});
+
+it("explains a blank page without implying success", async () => {
+  attach("application/pdf", attachmentPdf("q Q"));
+  const { data, raw } = await h.call("get_attachment", pageTwo);
+  expect(data).toMatchObject({
+    image_count: 0,
+    warning: expect.stringContaining("unavailable"),
+  });
+  expect(raw.content).toHaveLength(1);
+});
+
+function compressedScan(width: number, height: number) {
+  const hex = deflateSync(Buffer.alloc(width * height)).toString("hex");
+  return `q 100 0 0 100 10 10 cm BI /W ${width} /H ${height} /BPC 8 /CS /G /F [/AHx /Fl] ID ${hex}> EI Q`;
+}
+
+it("rejects aggregate page pixels before PNG conversion", async () => {
+  attach(
+    "application/pdf",
+    attachmentPdf(
+      compressedScan(1400, 1000) + " " + compressedScan(1500, 1000),
+    ),
+  );
+  const { data } = await h.call("get_attachment", pageTwo);
+  expect(data).toMatch(/^IMAGE_LIMIT/);
+});
+
+it("does not substitute a logo when a scan exceeds the pixel budget", async () => {
+  attach(
+    "application/pdf",
+    attachmentPdf(scan(4, 4) + " " + compressedScan(2000, 1500)),
+  );
+  const { data, raw } = await h.call("get_attachment", pageTwo);
+  expect(raw.content).toHaveLength(1);
+  expect(data).toMatchObject({
+    image_count: 0,
+    warning: expect.stringContaining("limit"),
+  });
 });

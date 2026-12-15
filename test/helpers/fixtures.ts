@@ -295,16 +295,16 @@ export function senderMix(): FakeFolder {
 
 // A tiny PDF with visual-order Hebrew glyphs mapped through ToUnicode,
 // followed by an image-only page (one black pixel).
-export function attachmentPdf() {
+export function attachmentPdf(secondPage = "q 100 0 0 100 10 10 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI Q") {
   const stream = (s: string) => `<< /Length ${s.length} >>\nstream\n${s}\nendstream`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>",
     "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> >> /Contents 6 0 R >>",
-    "<< /Type /Page /Parent 2 0 R /Resources << >> /Contents 7 0 R >>",
+    "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R >> >> /Contents 7 0 R >>",
     "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 8 0 R >>",
     stream("BT /F 14 Tf 20 100 Td (ABCD) Tj ET"),
-    stream("q 100 0 0 100 10 10 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI Q"),
+    stream(secondPage),
     stream(`begincmap
 1 begincodespacerange
 <00> <FF>

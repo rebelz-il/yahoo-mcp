@@ -32,7 +32,7 @@ Modeled on the Gmail connector in claude.ai (as of Aug 2026): search/read, draft
 | Move, archive, trash, flag, mark read/unread | ✅ | trash = move to Trash folder; recoverable until Yahoo empties Trash on its own schedule (its help pages say after 7 days) |
 | Send, reply, forward | ⚠️ with approval | two-step: assistant shows a preview, sends only after you confirm; token expires in 5 min |
 | Permanently delete mail | ❌ | no such tool exists |
-| Read attachments | ✅ | `mail.read` includes PDF text, plain text, CSV, JPEG and PNG up to 5 MiB. [Usage and limitations](README.md#reading-attachments-in-chatgpt) |
+| Read attachments | ✅ | `mail.read` includes PDF text and embedded scans, plain text, CSV, JPEG and PNG up to 5 MiB. [Usage and limitations](README.md#reading-attachments-in-chatgpt) |
 | Create/delete folders | ❌ | not in v1 |
 | Read-only mode | switch | set `SEND_ENABLED=false` and all send tools disappear from every client |
 
