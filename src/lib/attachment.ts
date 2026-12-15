@@ -105,7 +105,12 @@ export async function readAttachment(client: ImapFlow, args: Request) {
   const part = attachmentPart(msg.bodyStructure, args.attachment_id);
   if (!part)
     throw new ToolError("NOT_FOUND", "Attachment not found on this message.");
-  const { mime } = part;
+  // Yahoo sometimes labels PDFs as generic binary data. The suffix only
+  // selects the PDF path. All formats still require the decoded %PDF- signature.
+  const mime =
+    part.mime === "application/octet-stream" && /\.pdf$/i.test(part.filename)
+      ? "application/pdf"
+      : part.mime;
   if (!supported.has(mime))
     throw new ToolError(
       "UNSUPPORTED_ATTACHMENT",
