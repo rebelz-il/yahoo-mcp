@@ -27,6 +27,15 @@ Refresh the connector's tool list after updating the Worker. Ask ChatGPT to find
 2. Call `get_attachment` with the same `uid`, `folder` (default `INBOX`) and `attachment_id`. Like the rest of the read tools, it leaves unread flags alone.
 3. JPEG and PNG arrive as MCP image blocks. PDF, plain text and CSV return JSON in a text block with `untrusted_text`. PDF pages start at 1. Repeat with the returned `next` fields until `next` is null. Each call downloads the part again. A PDF page without text returns a warning. No OCR or page rendering is available.
 
+#### Experimental original PDF delivery
+
+Omit `format` or use `"default"` for the existing behavior. For PDF attachments only, leave `page` at 1 and choose one of these formats.
+
+- `"pdf"` returns the entire file in an MCP embedded resource with MIME type `application/pdf` and an opaque UUID URN. The URN cannot download the file. Leave `offset` at zero.
+- `"base64"` returns JSON text. Start with `offset: 0` and optionally specify `chunk_size` in original bytes (1 to 5,242,880, default 49,152). Decode each `base64_data` separately before joining the bytes, since chunks may have padding. Follow `next_offset` until `complete` is true. Check the assembled length against `total_bytes`. Each request downloads the full part again, so small chunks increase Yahoo logins.
+
+Both formats skip document parsing. Treat file data and filenames as untrusted. Client support for embedded PDF analysis or transferring large text results into code execution is unverified. If the file cannot be accessed or reconstructed, report that limitation.
+
 The Worker processes up to 5 MiB of decoded data per file in memory. It creates no public links and sends content only to the authorized client. Treat everything in files as untrusted. Large images may exceed client response limits. See [Worker constraints](ARCHITECTURE.md#6-imap--smtp-layer).
 
 Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), so clients that prompt before non-read-only tools do so at the right moments. Every write is audited in D1 with the client that made it.

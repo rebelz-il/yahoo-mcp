@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FakeImapFlow } from "./helpers/fake-imap";
 import { attachmentPdf, MSG_MIXED } from "./helpers/fixtures";
@@ -165,4 +166,125 @@ it("does not leak damaged document bytes in errors, logs or audit rows", async (
     warn.mockRestore();
     log.mockRestore();
   }
+});
+
+const digest = (data: Buffer) =>
+  createHash("sha256").update(data).digest("hex");
+
+it("delivers an exact PDF resource with a fresh opaque identifier", async () => {
+  const pdf = attachmentPdf();
+  attach("application/pdf", pdf);
+  const uris = new Set<string>();
+  for (let i = 0; i < 2; i++) {
+    const result = await h.client.callTool({
+      name: "get_attachment",
+      arguments: { ...args, format: "pdf" },
+    });
+    expect(result.content).toMatchObject([
+      {
+        type: "resource",
+        resource: {
+          mimeType: "application/pdf",
+          uri: expect.stringMatching(/^urn:uuid:[a-f0-9-]{36}$/),
+        },
+      },
+    ]);
+    const [{ resource }] = result.content as {
+      resource: { uri: string; blob: string };
+    }[];
+    uris.add(resource.uri);
+    const restored = Buffer.from(resource.blob, "base64");
+    expect(restored.equals(pdf)).toBe(true);
+    expect(digest(restored)).toBe(digest(pdf));
+    expect(JSON.stringify(h.db.rows)).not.toContain(resource.blob);
+  }
+  expect(uris.size).toBe(2);
+});
+
+it.each([undefined, 65537, 32767])(
+  "reassembles independently padded chunks across stream boundaries (size %s)",
+  async (chunk_size) => {
+    const pdf = Buffer.concat([
+      attachmentPdf(),
+      Buffer.from(Array.from({ length: 140000 }, (_, i) => i % 256)),
+    ]);
+    attach("application/pdf", pdf);
+    const pieces: Buffer[] = [];
+    let offset = 0;
+    while (offset < pdf.length) {
+      const { data } = await h.call("get_attachment", {
+        ...args,
+        format: "base64",
+        offset,
+        chunk_size,
+      });
+      const end = Math.min(offset + (chunk_size ?? 49152), pdf.length);
+      expect(data).toMatchObject({
+        filename: "invoice-0042.pdf",
+        mime_type: "application/pdf",
+        total_bytes: pdf.length,
+        offset,
+        next_offset: end === pdf.length ? null : end,
+        complete: end === pdf.length,
+        base64_data: pdf.subarray(offset, end).toString("base64"),
+      });
+      const chunk = data as { base64_data: string; next_offset: number | null };
+      expect(JSON.stringify(h.db.rows)).not.toContain(chunk.base64_data);
+      pieces.push(Buffer.from(chunk.base64_data, "base64"));
+      offset = chunk.next_offset ?? pdf.length;
+    }
+    const restored = Buffer.concat(pieces);
+    expect(restored.equals(pdf)).toBe(true);
+    expect(digest(restored)).toBe(digest(pdf));
+  },
+);
+
+it.each(["pdf", "base64"])(
+  "bypasses parsing but checks MIME, signature and streaming limit for %s",
+  async (format) => {
+    const options = {
+      ...args,
+      format,
+      ...(format === "base64" ? { chunk_size: 1 } : {}),
+    };
+    attach("text/plain", "%PDF-");
+    expect((await h.call("get_attachment", options)).data).toMatch(
+      /^INVALID_ARGUMENT/,
+    );
+    attach("application/pdf", "wrong");
+    expect((await h.call("get_attachment", options)).data).toMatch(
+      /^INVALID_ATTACHMENT/,
+    );
+    attach(
+      "application/pdf",
+      Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(limit - 4)]),
+    );
+    expect((await h.call("get_attachment", options)).data).toMatch(
+      /^ATTACHMENT_TOO_LARGE/,
+    );
+    // A signature-valid, unparseable payload must still be delivered.
+    attach("application/pdf", "%PDF-opaque");
+    const result = await h.client.callTool({
+      name: "get_attachment",
+      arguments: options,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(FakeImapFlow.folder("INBOX").messages[0].flags).toEqual([]);
+  },
+);
+
+it("rejects ambiguous pagination and invalid chunk sizes", async () => {
+  const pdf = attachmentPdf();
+  attach("application/pdf", pdf);
+  for (const options of [
+    { format: "pdf", offset: 1 },
+    { format: "pdf", page: 2 },
+    { format: "default", chunk_size: 1 },
+    { format: "base64", offset: pdf.length },
+    { format: "base64", chunk_size: 0 },
+    { format: "base64", chunk_size: limit + 1 },
+  ])
+    expect(
+      (await h.call("get_attachment", { ...args, ...options })).raw.isError,
+    ).toBe(true);
 });
