@@ -1,7 +1,10 @@
 import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolError } from "../src/lib/errors";
-import { PENDING_TTL_MS } from "../src/lib/pending";
+import { FakeR2 } from "./helpers/fake-r2";
+import { digest, messageKey, UPLOAD_TTL_MS } from "../src/lib/mail-storage";
+import { CHUNK_BYTES, MAX_MAIL_BYTES } from "../src/lib/outbound-attachment";
+import { purgeExpiredPending, PENDING_TTL_MS } from "../src/lib/pending";
 import { FakeImapFlow } from "./helpers/fake-imap";
 import { FakeSmtp } from "./helpers/fake-smtp";
 import { yahooFolders } from "./helpers/fixtures";
@@ -18,11 +21,13 @@ vi.mock("../src/lib/smtp", async () => {
 });
 
 let h: Harness;
+let bucket: FakeR2;
 
 beforeEach(async () => {
   FakeImapFlow.reset(yahooFolders());
   FakeSmtp.reset();
-  h = await startHarness({ SEND_ENABLED: "true", YAHOO_USER: "me@yahoo.com" });
+  bucket = new FakeR2();
+  h = await startHarness({ MAIL_FILES: bucket.binding, SEND_ENABLED: "true", YAHOO_USER: "me@yahoo.com" });
 });
 
 afterEach(async () => {
@@ -36,6 +41,7 @@ type Staged = {
   next_step: string;
 };
 const SEND_TOOLS = [
+  "upload_attachment_chunk",
   "send_message",
   "reply_message",
   "forward_message",
@@ -44,7 +50,7 @@ const SEND_TOOLS = [
 ];
 
 describe("SEND_ENABLED gate and annotations", () => {
-  it("registers the five send tools only when SEND_ENABLED is true", async () => {
+  it("registers the send tools only when SEND_ENABLED is true", async () => {
     const names = (await h.client.listTools()).tools.map((t) => t.name);
     for (const n of SEND_TOOLS) expect(names).toContain(n);
 
@@ -189,7 +195,7 @@ describe("outbound PDF attachment", () => {
       const schema = tools.find((tool) => tool.name === name)!.inputSchema;
       expect(schema.properties).toMatchObject({
         pdf_attachment: { type: "object" },
-        attachments: { type: "array", minItems: 1, maxItems: 1 },
+        attachments: { type: "array", minItems: 1, maxItems: 10 },
       });
     }
   });
@@ -375,7 +381,7 @@ describe("reply_message", () => {
     expect(preview.attachments).toEqual([
       { filename: "invoice.pdf", content_type: "application/pdf", size_bytes: bytes.length },
     ]);
-    const mime = new TextDecoder().decode(h.db.pending.get(confirm_token)!.mime);
+    const mime = bucket.objects.get(messageKey(confirm_token))!.bytes.toString();
     expect(mime).toContain("In-Reply-To: <b1@vendor.example>\r\n");
     expect(mime).toContain("Content-Type: text/plain; charset=utf-8\r\n");
     expect(mime).toContain("See attached.");
@@ -585,5 +591,116 @@ describe("audit detail on confirm_send", () => {
     expect(raw.isError).toBe(true);
     expect(String(data)).toMatch(/-32602|invalid/i);
     expect(FakeImapFlow.calls).not.toContain("connect");
+  });
+});
+
+describe("private attachment staging", () => {
+  const message = { to: ["test@example.com"], subject: "Files", body_text: "Attached" };
+  const pdf = { filename: "file.pdf", content_base64: Buffer.from("%PDF-1.7\n%%EOF").toString("base64") };
+  async function upload(bytes: Buffer, filename = "large.pdf") {
+    const chunk_ids: string[] = [];
+    for (let pos = 0; pos < bytes.length; pos += CHUNK_BYTES) {
+      const chunk = bytes.subarray(pos, pos + CHUNK_BYTES);
+      const { data } = await h.call("upload_attachment_chunk", { content_base64: chunk.toString("base64") });
+      expect(data).toMatchObject({ size_bytes: chunk.length, sha256: digest(chunk) });
+      chunk_ids.push((data as { chunk_id: string }).chunk_id);
+    }
+    return { filename, chunk_ids, sha256: digest(bytes), size_bytes: bytes.length };
+  }
+
+  it("sends 15 MB exactly, rejects one byte over, and removes temporary copies", async () => {
+    const bytes = Buffer.alloc(MAX_MAIL_BYTES, 0xa3);
+    bytes.write("%PDF-1.7");
+    const file = await upload(bytes);
+    const extra = { filename: "x.zip", content_base64: "AA==" };
+    const rejected = await h.call("send_message", { ...message, attachments: [file, extra] });
+    expect(rejected.data).toMatch(/exceed 15 MB/);
+    expect(h.db.pending.size).toBe(0);
+    const { data } = await h.call("send_message", { ...message, attachments: [file] });
+    const { confirm_token, preview } = data as Staged;
+    expect(preview.attachments).toMatchObject([{ size_bytes: bytes.length, filename: file.filename }]);
+    expect(h.db.pending.get(confirm_token)!.mime.byteLength).toBeLessThan(100);
+    expect(bucket.objects.size).toBe(1);
+    expect(FakeSmtp.sent).toHaveLength(0);
+    const result = await h.call("confirm_send", { confirm_token });
+    expect(result.data).toMatchObject({ sent: true, saved_to_sent: true });
+    expect(bucket.objects.size).toBe(0);
+    const encoded = FakeSmtp.sent[0].raw.split("Content-Type: application/pdf\r\n")[1]
+      .split("\r\n\r\n")[1].split("\r\n--")[0];
+    expect(digest(Buffer.from(encoded, "base64"))).toBe(file.sha256);
+  }, 20000);
+
+  it("preserves mixed inline and uploaded attachments in order", async () => {
+    const bytes = Buffer.alloc(280000, 42);
+    bytes.write("504b0304", "hex");
+    const doc = await upload(bytes, "מסמך.docx");
+    const files = [pdf, doc, ...[
+      ["photo.jpeg", "ffd8ff"], ["pic.png", "89504e470d0a1a0a"], ["sheet.xlsx", "504b0304"],
+      ["archive.zip", "504b0304"], ["book.xls", "d0cf11e0a1b11ae1"], ["letter.doc", "d0cf11e0a1b11ae1"],
+      ["image.webp", "524946460000000057454250"], ["example.gif", "474946383961"],
+    ].map(([filename, hex]) => ({ filename, content_base64: Buffer.from(hex, "hex").toString("base64") }))];
+    const { data } = await h.call("reply_message", { uid: 102, body_text: "Reply", attachments: files });
+    const { confirm_token, preview } = data as Staged;
+    expect(preview.attachments).toMatchObject(files.map(({ filename }) => ({ filename })));
+    const sent = await h.call("confirm_send", { confirm_token });
+    expect(sent.data).toMatchObject({ sent: true, attachments: preview.attachments });
+    const mime = FakeSmtp.sent[0].raw;
+    expect(mime.match(/Content-Disposition: attachment;/g)).toHaveLength(10);
+    expect(mime).toContain("In-Reply-To: <b1@vendor.example>");
+    expect(mime).toContain("Content-Type: application/zip");
+    expect(mime).toContain("Content-Type: image/jpeg");
+    expect(bucket.objects.size).toBe(0);
+  });
+
+  it("blocks missing, reordered, damaged, expired or foreign chunks", async () => {
+    const bytes = Buffer.alloc(300000, 42);
+    bytes.write("%PDF-1.7");
+    const file = await upload(bytes);
+    for (const wrong of [
+      { chunk_ids: [crypto.randomUUID()] }, { chunk_ids: [...file.chunk_ids].reverse() },
+      { sha256: "0".repeat(64) }, { size_bytes: bytes.length - 1 },
+    ]) {
+      const { raw } = await h.call("send_message", { ...message, attachments: [{ ...file, ...wrong }] });
+      expect(raw.isError).toBe(true);
+    }
+    const foreign = await startHarness({ MAIL_FILES: bucket.binding, SEND_ENABLED: "true" }, { ...PROPS, clientId: "other" });
+    try {
+      const response = await foreign.call("send_message", { ...message, attachments: [file] });
+      expect(response.data).toMatch(/missing or expired/);
+    } finally {
+      await foreign.close();
+    }
+    for (const item of bucket.objects.values()) item.uploaded = new Date(Date.now() - UPLOAD_TTL_MS);
+    expect((await h.call("send_message", { ...message, attachments: [file] })).raw.isError).toBe(true);
+    expect(h.db.pending.size).toBe(0);
+    expect(FakeSmtp.sent).toHaveLength(0);
+  });
+
+  it.each(["missing", "damaged", "cancelled", "expired", "foreign"])("protects a %s staged email", async (state) => {
+    const { data } = await h.call("send_message", { ...message, attachments: [pdf] });
+    const { confirm_token } = data as Staged;
+    const row = h.db.pending.get(confirm_token)!;
+    if (state === "missing") bucket.objects.clear();
+    if (state === "damaged") bucket.objects.get(messageKey(confirm_token))!.bytes[0] ^= 1;
+    if (state === "expired") row.expires_at = Date.now() - 1;
+    if (state === "foreign") row.client_id = "other";
+    if (state === "cancelled" || state === "foreign") await h.call("cancel_send", { confirm_token });
+    expect((await h.call("confirm_send", { confirm_token })).raw.isError).toBe(true);
+    expect(bucket.objects.size).toBe(state === "foreign" ? 1 : 0);
+    expect(FakeSmtp.sent).toHaveLength(0);
+  });
+
+  it("sweeps only expired mail objects and rolls back on a failed D1 write", async () => {
+    h.db.failNext = true;
+    expect((await h.call("send_message", { ...message, attachments: [pdf] })).raw.isError).toBe(true);
+    expect(bucket.objects.size).toBe(0);
+    await upload(Buffer.from("abandoned"));
+    await h.call("send_message", { ...message, attachments: [pdf] });
+    bucket.objects.set("other", { bytes: Buffer.alloc(1), uploaded: new Date(0) });
+    for (const item of bucket.objects.values()) item.uploaded = new Date(0);
+    await upload(Buffer.from("fresh"));
+    await purgeExpiredPending(h.env);
+    expect(bucket.objects.size).toBe(2);
+    expect(bucket.objects.has("other")).toBe(true);
   });
 });

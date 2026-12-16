@@ -18,6 +18,7 @@
       "id": "f2be6179d83442c092e180c64b0da03a"
     }
   ],
+  "r2_buckets": [{ "binding": "MAIL_FILES" }],
   "d1_databases": [
     {
       "binding": "DB",

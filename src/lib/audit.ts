@@ -52,7 +52,7 @@ export async function purgeOldAudit(
 }
 
 /** Keys whose values are message content; excluded from digests including attachment names and bytes. */
-const BODY_KEYS = new Set(["body_text", "body_html", "note", "pdf_attachment", "attachments"]);
+const BODY_KEYS = new Set(["body_text", "body_html", "note", "pdf_attachment", "attachments", "content_base64"]);
 
 /** sha256 hex over canonical (sorted-key) JSON of args with bodies removed. */
 export async function digestArgs(args: unknown): Promise<string> {
