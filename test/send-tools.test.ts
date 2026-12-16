@@ -144,9 +144,13 @@ describe("outbound PDF attachment", () => {
     body_html: "<p>HTML version</p>",
   };
 
-  it("stages exact bytes, previews only metadata, and sends the PDF only after confirmation", async () => {
+  const file = { filename, content_base64 };
+  it.each([
+    { pdf_attachment: file },
+    { attachments: [file] },
+  ])("preserves the approved PDF through SMTP and excludes it from audit digests (case %#)", async (fields) => {
     const staged = await h.call("send_message", {
-      ...message, pdf_attachment: { filename, content_base64 },
+      ...message, ...fields,
     });
     const d = staged.data as Staged;
     expect(staged.raw.isError).not.toBe(true);
@@ -156,7 +160,8 @@ describe("outbound PDF attachment", () => {
     expect(JSON.stringify(d)).not.toContain(content_base64);
     expect(FakeSmtp.sent).toHaveLength(0);
 
-    await h.call("confirm_send", { confirm_token: d.confirm_token });
+    const sent = await h.call("confirm_send", { confirm_token: d.confirm_token });
+    expect(sent.data).toMatchObject({ sent: true, attachments: d.preview.attachments });
     const raw = FakeSmtp.sent[0].raw;
     expect(raw).toContain("Content-Type: multipart/mixed;");
     expect(raw).toContain("Content-Type: multipart/alternative;");
@@ -176,6 +181,44 @@ describe("outbound PDF attachment", () => {
     const pdfDigest = h.db.rows.find((row) => row.tool === "send_message")!.args_digest;
     await h.call("send_message", { ...message, body_html: undefined });
     expect(h.db.rows.at(-1)!.args_digest).toBe(pdfDigest);
+  });
+
+  it("advertises both PDF inputs on new messages and replies", async () => {
+    const { tools } = await h.client.listTools();
+    for (const name of ["send_message", "reply_message"]) {
+      const schema = tools.find((tool) => tool.name === name)!.inputSchema;
+      expect(schema.properties).toMatchObject({
+        pdf_attachment: { type: "object" },
+        attachments: { type: "array", minItems: 1, maxItems: 1 },
+      });
+    }
+  });
+
+  it.each([
+    { attachment: file },
+    { pdf_attachement: file },
+    { attachments: [] },
+    { attachments: [file, file] },
+    { attachments: [{ filename, content_base64: "ZmFrZWZpbGU=" }] },
+    { attachments: [file], pdf_attachment: file },
+  ])("rejects invalid attachment fields before issuing a token (case %#)", async (fields) => {
+    for (const [name, args] of [
+      ["send_message", message],
+      ["reply_message", { uid: 102, body_text: "See attached" }],
+    ] as const) {
+      const { raw } = await h.call(name, { ...args, ...fields });
+      expect(raw.isError).toBe(true);
+      expect(h.db.pending.size).toBe(0);
+    }
+    expect(FakeSmtp.sent).toHaveLength(0);
+  });
+
+  it("rejects explicit attachments on a text-only forward", async () => {
+    const { raw } = await h.call("forward_message", {
+      uid: 102, to: message.to, attachments: [file],
+    });
+    expect(raw.isError).toBe(true);
+    expect(h.db.pending.size).toBe(0);
   });
 
   it.each([
@@ -320,12 +363,13 @@ describe("confirm_send and cancel_send (phase two)", () => {
 });
 
 describe("reply_message", () => {
-  it("stages a plain-text threaded reply with a user-supplied PDF", async () => {
+  it.each(["pdf_attachment", "attachments"])("stages a threaded reply with %s", async (key) => {
     const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+    const file = { filename: "invoice.pdf", content_base64: bytes.toString("base64") };
     const { data } = await h.call("reply_message", {
       uid: 102,
       body_text: "See attached.",
-      pdf_attachment: { filename: "invoice.pdf", content_base64: bytes.toString("base64") },
+      [key]: key === "attachments" ? [file] : file,
     });
     const { confirm_token, preview } = data as Staged;
     expect(preview.attachments).toEqual([

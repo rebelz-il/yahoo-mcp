@@ -21,7 +21,7 @@ Runs as a single Cloudflare Worker. Attachment processing can exceed Free CPU li
 
 ### Sending a PDF
 
-For a new message or reply, `send_message` and `reply_message` accept optional `pdf_attachment: { filename, content_base64 }`: one PDF of up to 256 KiB, passed as its exact bytes in standard padded base64. Use a PDF the user has authorized sending. The confirmation preview shows the name, MIME type and byte count, not the bytes. As with text-only mail, only `confirm_send` delivers it. Existing drafts and forwards remain text-only with respect to file attachments. Refresh the connector's tool list after updating the Worker so clients can see the new argument.
+For a new message or reply, `send_message` and `reply_message` accept optional `pdf_attachment: { filename, content_base64 }`: one PDF of up to 256 KiB, passed as its exact bytes in standard padded base64. Clients can also use `attachments: [{ filename, content_base64 }]` for the same single PDF. Use only one format. Unknown fields, invalid files and multiple attachments fail before staging. Use a PDF the user has authorized sending. Check that `preview.attachments` lists the expected filename, MIME type and byte count before requesting approval. If the file is missing, cancel the preview. The send receipt includes the attachment metadata. As with text-only mail, only `confirm_send` delivers it. Existing drafts and forwards remain text-only with respect to file attachments. Refresh the connector's tool list after updating the Worker so clients can see the new argument.
 
 ### Reading attachments in ChatGPT
 

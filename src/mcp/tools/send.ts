@@ -28,7 +28,7 @@ import {
   type PendingPreview,
 } from "../../lib/pending";
 import { sendRaw } from "../../lib/smtp";
-import { outboundPdfSchema, pdfPreview, validateOutboundPdf } from "../../lib/outbound-attachment";
+import { attachmentFields, pdfPreview, resolveOutboundPdf } from "../../lib/outbound-attachment";
 import { runTool, WRITE, WRITE_IDEMPOTENT, type ToolDeps } from "../tool";
 import { readBody } from "./read";
 
@@ -42,6 +42,10 @@ const CONFIRM: ToolAnnotations = {
   idempotentHint: false,
   openWorldHint: true,
 };
+
+const PDF_HELP =
+  "For one authorized PDF up to 256 KiB, use pdf_attachment with filename and content_base64. " +
+  "If the user requested a file, check its name and size in preview.attachments before asking for approval. ";
 
 const NEXT_STEP =
   "Show this preview to the user and ask for confirmation. Only after they explicitly confirm in this turn, " +
@@ -66,22 +70,22 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
     {
       title: "Prepare a new message",
       description:
-        "Prepare a new email, optionally with one user-authorized PDF up to 256 KiB. Nothing is sent: this returns a preview and a confirm_token. " +
+        "Prepare a new email. Returns a preview and a confirm_token without sending. " + PDF_HELP +
         NEXT_STEP,
-      inputSchema: {
+      inputSchema: z.strictObject({
         to: recipients.pipe(z.array(z.string()).min(1)),
         cc: recipients.optional(),
         bcc: recipients.optional(),
         subject: z.string().min(1).max(998),
         body_text: z.string().min(1).max(MAX_BODY),
         body_html: z.string().max(MAX_BODY).optional(),
-        pdf_attachment: outboundPdfSchema.optional(),
-      },
+        ...attachmentFields,
+      }),
       annotations: WRITE,
     },
     (args) =>
       runTool(deps, { name: "send_message", kind: "write", args }, async () => {
-        const attachment = args.pdf_attachment && validateOutboundPdf(args.pdf_attachment);
+        const attachment = resolveOutboundPdf(args);
         const mime = buildMessage({
           from: self,
           to: args.to,
@@ -115,16 +119,16 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
       title: "Prepare a reply",
       description:
         "Prepare a reply to a message. Recipients, subject, and threading headers come from the original; " +
-        "reply_all also includes the original To and Cc (minus this account). Optionally attach one user-authorized PDF up to 256 KiB. Nothing is sent: returns a preview and a confirm_token. " +
+        "reply_all also includes the original To and Cc (minus this account). Returns a preview and a confirm_token without sending. " + PDF_HELP +
         NEXT_STEP,
-      inputSchema: {
+      inputSchema: z.strictObject({
         uid: z.number().int().positive(),
         folder: z.string().min(1).default("INBOX"),
         body_text: z.string().min(1).max(MAX_BODY),
         body_html: z.string().max(MAX_BODY).optional(),
         reply_all: z.boolean().default(false),
-        pdf_attachment: outboundPdfSchema.optional(),
-      },
+        ...attachmentFields,
+      }),
       annotations: WRITE,
     },
     (args) =>
@@ -132,7 +136,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
         deps,
         { name: "reply_message", kind: "write", args, uids: [args.uid] },
         async () => {
-          const attachment = args.pdf_attachment && validateOutboundPdf(args.pdf_attachment);
+          const attachment = resolveOutboundPdf(args);
           return withMailbox(ctx, args.folder, async (client) => {
             const original = await fetchOriginal(
               client,
@@ -189,7 +193,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
         "Prepare to forward a message's text to new recipients, with an optional note on top. Attachments are never " +
         "forwarded (their names are listed in the preview as attachments_omitted). Nothing is sent: returns a preview and a confirm_token. " +
         NEXT_STEP,
-      inputSchema: {
+      inputSchema: z.strictObject({
         uid: z.number().int().positive(),
         folder: z.string().min(1).default("INBOX"),
         to: recipients.pipe(z.array(z.string()).min(1)),
@@ -198,7 +202,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
           .max(MAX_BODY)
           .optional()
           .describe("Text to put above the forwarded message"),
-      },
+      }),
       annotations: WRITE,
     },
     (args) =>
@@ -265,7 +269,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
       description:
         "Send a message previously prepared by send_message / reply_message / forward_message. ONLY call this after the " +
         "user has explicitly confirmed the preview in the current turn. Never call it speculatively.",
-      inputSchema: { confirm_token: z.string().min(20).max(64) },
+      inputSchema: z.strictObject({ confirm_token: z.string().min(20).max(64) }),
       annotations: CONFIRM,
     },
     (args) =>
@@ -320,6 +324,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
           cc: preview.cc,
           bcc_count: preview.bcc.length,
           subject: preview.subject,
+          attachments: preview.attachments ?? [],
           message_id: result.messageId,
           accepted: result.accepted.length,
           rejected: result.rejected,
@@ -365,7 +370,9 @@ async function stage(
     confirm_token: token,
     expires_at: new Date(expiresAt).toISOString(),
     preview: full,
-    next_step: NEXT_STEP,
+    next_step: preview.attachments
+      ? "Check the attachment name and size with the user. " + NEXT_STEP
+      : "No files attached. If a PDF was requested, cancel this preview and prepare a new message or reply with pdf_attachment {filename, content_base64}. " + NEXT_STEP,
   };
 }
 

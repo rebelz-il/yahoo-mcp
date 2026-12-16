@@ -7,11 +7,17 @@ export const MAX_OUTBOUND_PDF_BYTES = 256 * 1024;
 const MAX_ENCODED = 4 * Math.ceil(MAX_OUTBOUND_PDF_BYTES / 3);
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
-export const outboundPdfSchema = z.object({
+const outboundPdfSchema = z.strictObject({
   filename: z.string().min(5).max(180).describe("Original PDF filename, including .pdf. No path."),
   content_base64: z.string().min(8).max(MAX_ENCODED)
     .describe("Exact PDF bytes as standard padded base64. No URLs, data URI, or whitespace."),
 });
+
+export const attachmentFields = {
+  pdf_attachment: outboundPdfSchema.optional(),
+  attachments: z.array(outboundPdfSchema).length(1).optional()
+    .describe("Alternative to pdf_attachment. Supply exactly one PDF, using only one of the two fields."),
+};
 
 export interface OutboundPdf {
   filename: string;
@@ -19,7 +25,14 @@ export interface OutboundPdf {
   sizeBytes: number;
 }
 
-export function validateOutboundPdf(input: z.infer<typeof outboundPdfSchema>): OutboundPdf {
+export function resolveOutboundPdf(
+  fields: z.infer<z.ZodObject<typeof attachmentFields>>,
+): OutboundPdf | undefined {
+  if (fields.pdf_attachment && fields.attachments) {
+    throw new ToolError("INVALID_ARGUMENT", "Use either pdf_attachment or attachments for one PDF.");
+  }
+  const input = fields.pdf_attachment ?? fields.attachments?.[0];
+  if (!input) return undefined;
   const { filename, content_base64: encoded } = input;
   if (filename.trim() !== filename || !/\.pdf$/iu.test(filename) ||
       /[/\\\p{Cc}\p{Cs}\u2028\u2029]/u.test(filename) ||
