@@ -21,6 +21,7 @@ export interface PendingPreview {
   in_reply_to_uid?: number;
   forwarded_uid?: number;
   attachments_omitted?: string[];
+  attachments?: { filename: string; content_type: "application/pdf"; size_bytes: number }[];
 }
 
 export interface PendingRow {

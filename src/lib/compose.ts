@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { ToolError } from "./errors";
+import type { OutboundPdf } from "./outbound-attachment";
 
 /** Builds RFC 5322 messages for drafts (milestone 4) and, later, for sending (milestone 5). */
 
@@ -16,6 +17,7 @@ export interface MessageInput {
   subject: string;
   text: string;
   html?: string;
+  attachment?: OutboundPdf;
   /** Message-ID of the message being replied to, angle brackets included. */
   inReplyTo?: string;
   /** Full References chain for a reply, angle brackets included, oldest first. */
@@ -112,8 +114,50 @@ export function buildMessage(input: MessageInput): string {
     body = [qpEncode(input.text)];
   }
 
+  if (input.attachment) {
+    const bodyType = headers.find(([key]) => key === "Content-Type")![1];
+    const bodyHeaders = headers.filter(([key]) => key === "Content-Type" || key === "Content-Transfer-Encoding");
+    for (const header of bodyHeaders) headers.splice(headers.indexOf(header), 1);
+    const boundary = `=_yahoo-mcp_${crypto.randomUUID().replace(/-/g, "")}`;
+    headers.push(["Content-Type", `multipart/mixed; boundary="${boundary}"`]);
+    body = [
+      "This is a multi-part message in MIME format.",
+      `--${boundary}`,
+      ...bodyHeaders.map(([key, value]) => foldHeader(key, value)),
+      "",
+      ...(bodyType.startsWith("multipart/") ? body.slice(1) : body),
+      `--${boundary}`,
+      "Content-Type: application/pdf",
+      "Content-Transfer-Encoding: base64",
+      ...pdfDisposition(input.attachment.filename),
+      "",
+      ...(input.attachment.contentBase64.match(/.{1,76}/g) ?? []),
+      `--${boundary}--`,
+    ];
+  }
+
   const head = headers.map(([k, v]) => foldHeader(k, v)).join("\r\n");
   return `${head}\r\n\r\n${body.join("\r\n")}\r\n`;
+}
+
+/** RFC 2231 continuations leave each %HH triplet intact and fold at parameter boundaries. */
+function pdfDisposition(filename: string): string[] {
+  const segments: string[] = [];
+  let segment = "UTF-8''";
+  for (const byte of Buffer.from(filename, "utf8")) {
+    if (segment.length + 3 > 48) {
+      segments.push(segment);
+      segment = "";
+    }
+    segment += `%${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+  }
+  segments.push(segment);
+  return [
+    "Content-Disposition: attachment;",
+    ...segments.map((part, i) =>
+      ` filename*${i}*=${part}${i + 1 < segments.length ? ";" : ""}`,
+    ),
+  ];
 }
 
 /**

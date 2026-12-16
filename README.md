@@ -19,6 +19,10 @@ Runs as a single Cloudflare Worker. Attachment processing can exceed Free CPU li
 | Draft | `create_draft`, `update_draft`, `delete_draft` |
 | Send, only when `SEND_ENABLED` is true | `send_message`, `reply_message`, `forward_message` prepare a preview and a five-minute token; `confirm_send` delivers and files a copy in Sent; `cancel_send` discards |
 
+### Sending a PDF
+
+For a new message or reply, `send_message` and `reply_message` accept optional `pdf_attachment: { filename, content_base64 }`: one PDF of up to 256 KiB, passed as its exact bytes in standard padded base64. Use a PDF the user has authorized sending. The confirmation preview shows the name, MIME type and byte count, not the bytes. As with text-only mail, only `confirm_send` delivers it. Existing drafts and forwards remain text-only with respect to file attachments. Refresh the connector's tool list after updating the Worker so clients can see the new argument.
+
 ### Reading attachments in ChatGPT
 
 Refresh the connector's tool list after updating the Worker. Ask ChatGPT to find the message and read a named file. For example, “Read the attached invoice and summarize page 2 in Hebrew.” Existing `mail.read` grants include this capability. Review those grants before rolling out the change.

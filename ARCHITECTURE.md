@@ -186,8 +186,8 @@ Two-phase. Phase 1 never touches SMTP.
 
 | Tool | Params | Returns |
 |---|---|---|
-| `send_message` | `to[], cc?[], bcc?[], subject, body_text, body_html?` | `{ confirm_token, expires_at, preview: {to, cc, bcc, subject, body_text} }` |
-| `reply_message` | `uid, folder?, body_text, body_html?, reply_all=false` | same |
+| `send_message` | `to[], cc?[], bcc?[], subject, body_text, body_html?, pdf_attachment?` | `{ confirm_token, expires_at, preview: {to, cc, bcc, subject, body_text} }` |
+| `reply_message` | `uid, folder?, body_text, body_html?, reply_all=false, pdf_attachment?` | same |
 | `forward_message` | `uid, folder?, to[], note?` | same |
 | `confirm_send` | `confirm_token` | sends via SMTP, appends copy to Sent, deletes token, writes audit row |
 | `cancel_send` | `confirm_token` | deletes token |
@@ -197,6 +197,7 @@ Rules:
 - `confirm_send` tool description (verbatim, matters for model behavior): *"Send a message previously prepared by send_message / reply_message / forward_message. ONLY call this after the user has explicitly confirmed the preview in the current turn. Never call it speculatively."*
 - If `SEND_ENABLED != "true"`, none of the five send tools are registered. `tools/list` simply doesn't include them.
 - A token is consumed the moment `confirm_send` reads it, before SMTP is attempted, so a retried confirm can never send twice. If SMTP then fails, the tool reports the error and the user re-prepares; nothing is silently retried.
+- For new messages and replies, optional `pdf_attachment` accepts one explicitly supplied PDF (standard padded base64, max 256 KiB). Its filename, MIME type and decoded size are shown in the confirmation preview. The staged MIME contains the bytes; attachment data is excluded from audit digests. Forwarding attachments remains unsupported.
 - `reply_message`: Reply-To wins over From; this account is never a recipient of its own reply, and replying to a message we sent goes to its original recipients. `reply_all` adds the original To and Cc minus this account.
 - `forward_message` forwards the plain text with a header block (From, Date, Subject, To) under an optional note. Attachments are never forwarded; their names are returned as `attachments_omitted` so the model can say so.
 - After a successful send the rendered message is `APPEND`ed to the `\\Sent` special-use folder with `\\Seen`, because Yahoo does not file SMTP sends itself. A failure there is reported as `saved_to_sent: false`, not as a failed send.

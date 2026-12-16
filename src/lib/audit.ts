@@ -51,8 +51,8 @@ export async function purgeOldAudit(
   return res.meta?.changes ?? 0;
 }
 
-/** Keys whose values are message content; excluded from digests so bodies never touch the log. */
-const BODY_KEYS = new Set(["body_text", "body_html", "note"]);
+/** Keys whose values are message content; excluded from digests including attachment names and bytes. */
+const BODY_KEYS = new Set(["body_text", "body_html", "note", "pdf_attachment"]);
 
 /** sha256 hex over canonical (sorted-key) JSON of args with bodies removed. */
 export async function digestArgs(args: unknown): Promise<string> {

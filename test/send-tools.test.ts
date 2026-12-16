@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolError } from "../src/lib/errors";
 import { PENDING_TTL_MS } from "../src/lib/pending";
@@ -131,6 +132,66 @@ describe("send_message (phase one)", () => {
   });
 });
 
+describe("outbound PDF attachment", () => {
+  const filename = "אישור זכאות עם שם ארוך.pdf";
+  const bytes = Buffer.from("%PDF-1.7\n" + "sample test bytes\n".repeat(12) + "%%EOF\n");
+  const content_base64 = bytes.toString("base64");
+  const message = {
+    to: ["sam@example.com"],
+    bcc: ["hidden@example.com"],
+    subject: "Attachment test",
+    body_text: "Plain version",
+    body_html: "<p>HTML version</p>",
+  };
+
+  it("stages exact bytes, previews only metadata, and sends the PDF only after confirmation", async () => {
+    const staged = await h.call("send_message", {
+      ...message, pdf_attachment: { filename, content_base64 },
+    });
+    const d = staged.data as Staged;
+    expect(staged.raw.isError).not.toBe(true);
+    expect(d.preview.attachments).toEqual([
+      { filename, content_type: "application/pdf", size_bytes: bytes.length },
+    ]);
+    expect(JSON.stringify(d)).not.toContain(content_base64);
+    expect(FakeSmtp.sent).toHaveLength(0);
+
+    await h.call("confirm_send", { confirm_token: d.confirm_token });
+    const raw = FakeSmtp.sent[0].raw;
+    expect(raw).toContain("Content-Type: multipart/mixed;");
+    expect(raw).toContain("Content-Type: multipart/alternative;");
+    expect(raw).toContain("Plain version");
+    expect(raw).toContain("<p>HTML version</p>");
+    expect(raw).not.toContain("Bcc:");
+    const disposition = raw.match(/filename\*\d+\*=([^;\r\n]+)/g)!;
+    const encodedName = disposition.map((part) => part.split("=")[1]).join("").slice("UTF-8''".length);
+    expect(decodeURIComponent(encodedName)).toBe(filename);
+    const encoded = raw.split("Content-Type: application/pdf\r\n")[1]
+      .split("\r\n\r\n")[1].split("\r\n--")[0];
+    expect(encoded.split("\r\n").every((line) => line.length <= 76)).toBe(true);
+    expect(Buffer.from(encoded.replace(/\r\n/g, ""), "base64")).toEqual(bytes);
+    expect(h.db.pending.has(d.confirm_token)).toBe(false);
+
+    // No private filename or raw bytes enter the audit digest.
+    const pdfDigest = h.db.rows.find((row) => row.tool === "send_message")!.args_digest;
+    await h.call("send_message", { ...message, body_html: undefined });
+    expect(h.db.rows.at(-1)!.args_digest).toBe(pdfDigest);
+  });
+
+  it.each([
+    ["../../private.pdf", content_base64],
+    ["bad\r\nBcc: a@example.com.pdf", content_base64],
+    ["wrong.pdf", Buffer.from("ordinary non-PDF bytes").toString("base64")],
+    ["invalid.pdf", "%%%%===="],
+    ["big.pdf", Buffer.concat([Buffer.from("%PDF-"), Buffer.alloc(256 * 1024 - 4)]).toString("base64")],
+  ])("rejects unsafe or unsupported input before staging: %s", async (filename, content_base64) => {
+    const { raw } = await h.call("send_message", { ...message, pdf_attachment: { filename, content_base64 } });
+    expect(raw.isError).toBe(true);
+    expect(h.db.pending.size).toBe(0);
+    expect(FakeSmtp.sent).toHaveLength(0);
+  });
+});
+
 describe("confirm_send and cancel_send (phase two)", () => {
   async function staged(): Promise<Staged> {
     const { data } = await h.call("send_message", {
@@ -259,6 +320,25 @@ describe("confirm_send and cancel_send (phase two)", () => {
 });
 
 describe("reply_message", () => {
+  it("stages a plain-text threaded reply with a user-supplied PDF", async () => {
+    const bytes = Buffer.from("%PDF-1.7\n%%EOF\n");
+    const { data } = await h.call("reply_message", {
+      uid: 102,
+      body_text: "See attached.",
+      pdf_attachment: { filename: "invoice.pdf", content_base64: bytes.toString("base64") },
+    });
+    const { confirm_token, preview } = data as Staged;
+    expect(preview.attachments).toEqual([
+      { filename: "invoice.pdf", content_type: "application/pdf", size_bytes: bytes.length },
+    ]);
+    const mime = new TextDecoder().decode(h.db.pending.get(confirm_token)!.mime);
+    expect(mime).toContain("In-Reply-To: <b1@vendor.example>\r\n");
+    expect(mime).toContain("Content-Type: text/plain; charset=utf-8\r\n");
+    expect(mime).toContain("See attached.");
+    expect(mime).toContain("Content-Type: application/pdf\r\n");
+    expect(FakeSmtp.sent).toHaveLength(0);
+  });
+
   it("replies to the sender with Re: subject and threading headers", async () => {
     const { data } = await h.call("reply_message", {
       uid: 102,
