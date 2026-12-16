@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { ToolError } from "./errors";
-import type { OutboundPdf } from "./outbound-attachment";
+import type { OutboundFile } from "./outbound-attachment";
 
 /** Builds RFC 5322 messages for drafts (milestone 4) and, later, for sending (milestone 5). */
 
@@ -17,7 +17,7 @@ export interface MessageInput {
   subject: string;
   text: string;
   html?: string;
-  attachment?: OutboundPdf;
+  attachments?: OutboundFile[];
   /** Message-ID of the message being replied to, angle brackets included. */
   inReplyTo?: string;
   /** Full References chain for a reply, angle brackets included, oldest first. */
@@ -114,7 +114,7 @@ export function buildMessage(input: MessageInput): string {
     body = [qpEncode(input.text)];
   }
 
-  if (input.attachment) {
+  if (input.attachments?.length) {
     const bodyType = headers.find(([key]) => key === "Content-Type")![1];
     const bodyHeaders = headers.filter(([key]) => key === "Content-Type" || key === "Content-Transfer-Encoding");
     for (const header of bodyHeaders) headers.splice(headers.indexOf(header), 1);
@@ -126,14 +126,24 @@ export function buildMessage(input: MessageInput): string {
       ...bodyHeaders.map(([key, value]) => foldHeader(key, value)),
       "",
       ...(bodyType.startsWith("multipart/") ? body.slice(1) : body),
-      `--${boundary}`,
-      "Content-Type: application/pdf",
-      "Content-Transfer-Encoding: base64",
-      ...pdfDisposition(input.attachment.filename),
-      "",
-      ...(input.attachment.contentBase64.match(/.{1,76}/g) ?? []),
-      `--${boundary}--`,
     ];
+    for (const file of input.attachments) {
+      body.push(
+        `--${boundary}`,
+        "Content-Type: " + file.contentType,
+        "Content-Transfer-Encoding: base64",
+        ...attachmentDisposition(file.filename),
+        "",
+      );
+      // 57 bytes encode into exactly 76 characters. Bound transient allocations
+      // and avoid spreading hundreds of thousands of lines into a function call.
+      const block = 57 * 1024;
+      for (let i = 0; i < file.bytes.length; i += block) {
+        const part = file.bytes.toString("base64", i, i + block);
+        body.push(part.match(/.{1,76}/g)!.join("\r\n"));
+      }
+    }
+    body.push(`--${boundary}--`);
   }
 
   const head = headers.map(([k, v]) => foldHeader(k, v)).join("\r\n");
@@ -141,7 +151,7 @@ export function buildMessage(input: MessageInput): string {
 }
 
 /** RFC 2231 continuations leave each %HH triplet intact and fold at parameter boundaries. */
-function pdfDisposition(filename: string): string[] {
+function attachmentDisposition(filename: string): string[] {
   const segments: string[] = [];
   let segment = "UTF-8''";
   for (const byte of Buffer.from(filename, "utf8")) {

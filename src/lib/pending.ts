@@ -1,3 +1,5 @@
+import { ToolError } from "./errors";
+import { digest, discard, mailBucket, messageKey, sweepMailFiles } from "./mail-storage";
 import type { Env } from "../types";
 
 /**
@@ -21,7 +23,7 @@ export interface PendingPreview {
   in_reply_to_uid?: number;
   forwarded_uid?: number;
   attachments_omitted?: string[];
-  attachments?: { filename: string; content_type: "application/pdf"; size_bytes: number }[];
+  attachments?: { filename: string; content_type: string; size_bytes: number }[];
 }
 
 export interface PendingRow {
@@ -41,21 +43,35 @@ export async function createPending(
   mime: string,
 ): Promise<{ token: string; expiresAt: number }> {
   const token = randomToken();
+  // Keep ordinary mail and pre-upgrade rows readable. For attachments the BLOB
+  // holds only an integrity marker. The key is derived from the single-use token.
+  const external = !!preview.attachments?.length;
+  const key = messageKey(token);
+  const marker = external ? "R2v1:" + digest(mime) : mime;
+  if (external) {
+    const written = await mailBucket(env).put(key, mime, { sha256: marker.slice(5) });
+    if (!written) throw new ToolError("STORAGE_UNAVAILABLE", "Could not stage this email.");
+  }
   const now = Date.now();
   const expiresAt = now + PENDING_TTL_MS;
-  await env.DB.prepare(
-    "INSERT INTO pending_sends (token, client_id, kind, preview, mime, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-  )
-    .bind(
-      token,
-      clientId,
-      preview.kind,
-      JSON.stringify(preview),
-      new TextEncoder().encode(mime),
-      now,
-      expiresAt,
+  try {
+    await env.DB.prepare(
+      "INSERT INTO pending_sends (token, client_id, kind, preview, mime, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )
-    .run();
+      .bind(
+        token,
+        clientId,
+        preview.kind,
+        JSON.stringify(preview),
+        new TextEncoder().encode(marker),
+        now,
+        expiresAt,
+      )
+      .run();
+  } catch (err) {
+    if (external) await discard(env, [key]);
+    throw err;
+  }
   return { token, expiresAt };
 }
 
@@ -80,8 +96,24 @@ export async function takePending(
     .bind(token, clientId)
     .first<RawRow>();
   if (!raw) return { status: "missing" };
-  if (raw.expires_at < Date.now()) return { status: "expired" };
-  return { status: "ok", row: toRow(raw) };
+  const row = toRow(raw);
+  const external = row.mime.startsWith("R2v1:");
+  const key = messageKey(token);
+  try {
+    if (raw.expires_at < Date.now()) return { status: "expired" };
+    if (external) {
+      const object = await mailBucket(env).get(key);
+      const mime = await object?.text();
+      if (!mime || "R2v1:" + digest(mime) !== row.mime) {
+        throw new ToolError("STORAGE_UNAVAILABLE", "Missing or damaged email. Prepare a new preview.");
+      }
+      row.mime = mime;
+    }
+    return { status: "ok", row };
+  } finally {
+    // The token has already been atomically consumed, even on validation failure.
+    if (external) await discard(env, [key]);
+  }
 }
 
 export async function deletePending(
@@ -94,7 +126,9 @@ export async function deletePending(
   )
     .bind(token, clientId)
     .run();
-  return (res.meta?.changes ?? 0) > 0;
+  const cancelled = (res.meta?.changes ?? 0) > 0;
+  if (cancelled && env.MAIL_FILES) await discard(env, [messageKey(token)]);
+  return cancelled;
 }
 
 /** Cron sweep (ARCHITECTURE.md section 7). */
@@ -104,6 +138,7 @@ export async function purgeExpiredPending(env: Env): Promise<number> {
   )
     .bind(Date.now())
     .run();
+  await sweepMailFiles(env, PENDING_TTL_MS);
   return res.meta?.changes ?? 0;
 }
 

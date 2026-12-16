@@ -312,16 +312,14 @@ export class SmtpSession {
 
 /** RFC 5321 section 4.5.2: a line starting with "." gets a second "."; CRLF endings; final CRLF. */
 export function dotStuff(raw: string): string {
-  const normalized = raw.replace(/\r\n|\r|\n/g, "\r\n");
-  const stuffed = normalized
-    .split("\r\n")
-    .map((l) => (l.startsWith(".") ? `.${l}` : l))
-    .join("\r\n");
+  // Most messages are already CRLF. Do not split a large MIME payload into a line array.
+  const normalized = /\r(?!\n)|(?<!\r)\n/.test(raw) ? raw.replace(/\r\n|\r|\n/g, "\r\n") : raw;
+  const stuffed = normalized.replace(/^\./gm, "..");
   return stuffed.endsWith("\r\n") ? stuffed : `${stuffed}\r\n`;
 }
 
 function extractMessageId(raw: string): string | null {
-  const head = raw.split(/\r?\n\r?\n/)[0] ?? "";
+  const head = raw.split(/\r?\n\r?\n/, 1)[0] ?? "";
   const m = /^Message-ID:\s*(<[^>]+>)/im.exec(head);
   return m ? m[1] : null;
 }

@@ -186,18 +186,20 @@ Two-phase. Phase 1 never touches SMTP.
 
 | Tool | Params | Returns |
 |---|---|---|
-| `send_message` | `to[], cc?[], bcc?[], subject, body_text, body_html?, pdf_attachment?` | `{ confirm_token, expires_at, preview: {to, cc, bcc, subject, body_text} }` |
-| `reply_message` | `uid, folder?, body_text, body_html?, reply_all=false, pdf_attachment?` | same |
+| `upload_attachment_chunk` | `content_base64` | `{ chunk_id, size_bytes, sha256, expires_at }` |
+| `send_message` | `to[], cc?[], bcc?[], subject, body_text, body_html?, pdf_attachment?, attachments?` | `{ confirm_token, expires_at, preview: {to, cc, bcc, subject, body_text} }` |
+| `reply_message` | `uid, folder?, body_text, body_html?, reply_all=false, pdf_attachment?, attachments?` | same |
 | `forward_message` | `uid, folder?, to[], note?` | same |
 | `confirm_send` | `confirm_token` | sends via SMTP, appends copy to Sent, deletes token, writes audit row |
 | `cancel_send` | `confirm_token` | deletes token |
 
 Rules:
-- Token: 32 random bytes, base64url, single-use, 5-minute TTL, row in D1 `pending_sends` with the fully rendered MIME payload.
+- Token: 32 random bytes, base64url, single-use, 5-minute TTL, row in D1 `pending_sends` with the MIME payload for ordinary mail or an R2 integrity marker for messages with attachments.
 - `confirm_send` tool description (verbatim, matters for model behavior): *"Send a message previously prepared by send_message / reply_message / forward_message. ONLY call this after the user has explicitly confirmed the preview in the current turn. Never call it speculatively."*
 - If `SEND_ENABLED != "true"`, none of the five send tools are registered. `tools/list` simply doesn't include them.
 - A token is consumed the moment `confirm_send` reads it, before SMTP is attempted, so a retried confirm can never send twice. If SMTP then fails, the tool reports the error and the user re-prepares; nothing is silently retried.
-- For new messages and replies, optional `pdf_attachment` accepts one explicitly supplied PDF (standard padded base64, max 256 KiB). Its filename, MIME type and decoded size are shown in the confirmation preview. The staged MIME contains the bytes; attachment data is excluded from audit digests. Forwarding attachments remains unsupported.
+- Send and reply accept up to ten files totaling 15,000,000 bytes. Use inline base64 up to 256 KiB per file or ordered chunk IDs with the total size and SHA-256 of each original. The legacy single-PDF input remains available. Unknown fields, simultaneous formats, unsupported files and invalid uploads fail before staging. The preview and receipt report names, types and byte counts. Audit digests exclude file data and names.
+- The private R2 binding `MAIL_FILES` holds temporary chunks under a hashed client ID and random identifiers. The Worker verifies length and SHA-256, then stages the complete MIME message under a one-way hash of the token. After a successful D1 write it discards the chunks. Confirmation atomically consumes the client-bound token, checks MIME integrity against D1 and discards the object before SMTP. Cancellation removes the staged object. The ten-minute sweep removes abandoned chunks after 30 minutes and stale messages after token expiry plus one minute. No file forwarding.
 - `reply_message`: Reply-To wins over From; this account is never a recipient of its own reply, and replying to a message we sent goes to its original recipients. `reply_all` adds the original To and Cc minus this account.
 - `forward_message` forwards the plain text with a header block (From, Date, Subject, To) under an optional note. Attachments are never forwarded; their names are returned as `attachments_omitted` so the model can say so.
 - After a successful send the rendered message is `APPEND`ed to the `\\Sent` special-use folder with `\\Seen`, because Yahoo does not file SMTP sends itself. A failure there is reported as `saved_to_sent: false`, not as a failed send.
@@ -215,11 +217,11 @@ Every tool declares annotations. ChatGPT uses them to decide whether to prompt t
 | `create_draft`, `update_draft` | `false` | `false` | `false` | `false` |
 | `delete_draft` | `false` | `false` | `true` | `false` |
 | §5.3 organize tools | `false` | `false` | `true` | `false` |
-| `send_message`, `reply_message`, `forward_message` (phase 1) | `false` | `false` | `false` | `false` |
+| `upload_attachment_chunk`, `send_message`, `reply_message`, `forward_message` (phase 1) | `false` | `false` | `false` | `false` |
 | `confirm_send` | `false` | `true` | `false` | **`true`** (leaves the mailbox) |
 | `cancel_send` | `false` | `false` | `true` | `false` |
 
-Phase-1 send tools are deliberately *not* destructive — they only write a D1 row — so clients that auto-prompt on destructive tools prompt once, at `confirm_send`, not twice.
+Phase one stages data privately in D1 and R2. Only `confirm_send` initiates delivery.
 
 ---
 
@@ -254,7 +256,7 @@ CREATE TABLE pending_sends (
   client_id   TEXT NOT NULL,
   kind        TEXT NOT NULL CHECK (kind IN ('send','reply','forward')),
   preview     TEXT NOT NULL,          -- JSON
-  mime        BLOB NOT NULL,          -- rendered message
+  mime        BLOB NOT NULL,          -- rendered message or R2v1 digest
   created_at  INTEGER NOT NULL,
   expires_at  INTEGER NOT NULL
 );
@@ -322,6 +324,7 @@ Tests run in plain vitest rather than `@cloudflare/vitest-pool-workers`: the too
   "main": "src/index.ts",
   "compatibility_date": "2026-09-01",      // ≥ 2026-08-04 → nodejs_compat default
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "<id>" }],
+  "r2_buckets": [{ "binding": "MAIL_FILES" }],
   "d1_databases": [{ "binding": "DB", "database_name": "yahoo_mcp", "database_id": "<id>" }],
   "triggers": { "crons": ["*/10 * * * *"] },
   "observability": { "enabled": true }

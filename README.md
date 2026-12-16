@@ -17,11 +17,20 @@ Runs as a single Cloudflare Worker. Attachment processing can exceed Free CPU li
 | Read | `list_folders` (with message and unread counts), `search_messages` (one folder or several), `top_senders`, `get_message`, `get_attachment`, `get_thread`, `list_drafts`, plus `search` / `fetch` aliases for ChatGPT connectors |
 | Organize | `move_messages`, `archive_messages`, `trash_messages`, `mark_read`, `mark_unread`, `flag_messages`, `unflag_messages` |
 | Draft | `create_draft`, `update_draft`, `delete_draft` |
-| Send, only when `SEND_ENABLED` is true | `send_message`, `reply_message`, `forward_message` prepare a preview and a five-minute token; `confirm_send` delivers and files a copy in Sent; `cancel_send` discards |
+| Send, only when `SEND_ENABLED` is true | `upload_attachment_chunk` stages file data. `send_message`, `reply_message`, `forward_message` prepare a preview and a five-minute token; `confirm_send` delivers and files a copy in Sent; `cancel_send` discards |
 
-### Sending a PDF
+### Sending attachments
 
-For a new message or reply, `send_message` and `reply_message` accept optional `pdf_attachment: { filename, content_base64 }`: one PDF of up to 256 KiB, passed as its exact bytes in standard padded base64. Use a PDF the user has authorized sending. The confirmation preview shows the name, MIME type and byte count, not the bytes. As with text-only mail, only `confirm_send` delivers it. Existing drafts and forwards remain text-only with respect to file attachments. Refresh the connector's tool list after updating the Worker so clients can see the new argument.
+New messages and replies accept up to 10 distinct filenames totaling 15,000,000 bytes. Supported formats include PDF, JPEG, PNG, GIF, WebP, DOC, DOCX, XLS, XLSX and ZIP. Extension and file signature checks do not inspect archive contents. The bridge never downloads files from URLs. Use only files authorized by the user.
+
+1. Supply small files as `attachments: [{ filename, content_base64 }]` using standard padded base64. The existing `pdf_attachment` field still works for a single inline PDF. Use one format per message.
+2. For each file over 256 KiB, split the original bytes into blocks of at most 262,144 bytes. Send each block to `upload_attachment_chunk` as `{content_base64}` and collect the returned `chunk_id` values in byte order. Pass `{filename, chunk_ids, size_bytes, sha256}` in the attachments array. Compute the length and lowercase SHA-256 hex digest from the full original file. Use at most 128 chunks per message. You can mix inline and uploaded files in the same array.
+3. Prepare the email within 30 minutes of the first upload. Successful preparation consumes the chunks. Compare each name and byte count in `preview.attachments` with the original. Cancel the preview if any file is missing or incorrect.
+4. After explicit user approval, call `confirm_send` with the single-use token within five minutes. The receipt includes attachment metadata. Drafts and forwards do not support adding files.
+
+**Deployment.** Enable R2 for the Cloudflare account. Wrangler can provision the private `MAIL_FILES` bucket on deployment with the included binding. To reuse a dedicated private bucket, set its `bucket_name` in that binding. No D1 migration is needed. Keep the bucket private and preserve the cleanup cron. Before rolling back to an older Worker, cancel pending previews or allow the five-minute tokens to expire.
+
+Refresh the Yahoo Mail connection in ChatGPT Plugins and open a new conversation. Confirm that the tools include `upload_attachment_chunk` and the send and reply schemas include `attachments`. Test with a disposable file and cancel the preview before testing an approved delivery. The client must be able to read file bytes, compute hashes and pass the upload calls. A 15 MB file needs 58 calls at 256 KiB per block.
 
 ### Reading attachments in ChatGPT
 

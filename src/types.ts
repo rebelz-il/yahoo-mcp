@@ -4,6 +4,7 @@ import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
 export interface Env {
   OAUTH_KV: KVNamespace;
   DB: D1Database;
+  MAIL_FILES?: R2Bucket;
   /** Injected by @cloudflare/workers-oauth-provider. */
   OAUTH_PROVIDER: OAuthHelpers;
   /** Workers Rate Limiting bindings for the unauthenticated OAuth endpoints; optional so tests and stripped configs still run. */

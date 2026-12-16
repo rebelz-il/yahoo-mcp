@@ -31,6 +31,7 @@ const ORGANIZE_TOOLS = [
 ].sort();
 const DRAFT_TOOLS = ["create_draft", "update_draft", "delete_draft"].sort();
 const SEND_TOOLS = [
+  "upload_attachment_chunk",
   "send_message",
   "reply_message",
   "forward_message",
