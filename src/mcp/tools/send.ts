@@ -28,6 +28,7 @@ import {
   type PendingPreview,
 } from "../../lib/pending";
 import { sendRaw } from "../../lib/smtp";
+import { outboundPdfSchema, pdfPreview, validateOutboundPdf } from "../../lib/outbound-attachment";
 import { runTool, WRITE, WRITE_IDEMPOTENT, type ToolDeps } from "../tool";
 import { readBody } from "./read";
 
@@ -65,7 +66,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
     {
       title: "Prepare a new message",
       description:
-        "Prepare a new email for sending. Nothing is sent: this returns a preview and a confirm_token. " +
+        "Prepare a new email, optionally with one user-authorized PDF up to 256 KiB. Nothing is sent: this returns a preview and a confirm_token. " +
         NEXT_STEP,
       inputSchema: {
         to: recipients.pipe(z.array(z.string()).min(1)),
@@ -74,11 +75,13 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
         subject: z.string().min(1).max(998),
         body_text: z.string().min(1).max(MAX_BODY),
         body_html: z.string().max(MAX_BODY).optional(),
+        pdf_attachment: outboundPdfSchema.optional(),
       },
       annotations: WRITE,
     },
     (args) =>
       runTool(deps, { name: "send_message", kind: "write", args }, async () => {
+        const attachment = args.pdf_attachment && validateOutboundPdf(args.pdf_attachment);
         const mime = buildMessage({
           from: self,
           to: args.to,
@@ -87,6 +90,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
           subject: args.subject,
           text: args.body_text,
           html: args.body_html,
+          attachment,
         });
         return stage(
           deps,
@@ -98,6 +102,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
             subject: args.subject,
             body_text: args.body_text,
             ...(args.body_html ? { body_html: args.body_html } : {}),
+            ...pdfPreview(attachment),
           },
           mime,
         );
@@ -110,7 +115,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
       title: "Prepare a reply",
       description:
         "Prepare a reply to a message. Recipients, subject, and threading headers come from the original; " +
-        "reply_all also includes the original To and Cc (minus this account). Nothing is sent: returns a preview and a confirm_token. " +
+        "reply_all also includes the original To and Cc (minus this account). Optionally attach one user-authorized PDF up to 256 KiB. Nothing is sent: returns a preview and a confirm_token. " +
         NEXT_STEP,
       inputSchema: {
         uid: z.number().int().positive(),
@@ -118,6 +123,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
         body_text: z.string().min(1).max(MAX_BODY),
         body_html: z.string().max(MAX_BODY).optional(),
         reply_all: z.boolean().default(false),
+        pdf_attachment: outboundPdfSchema.optional(),
       },
       annotations: WRITE,
     },
@@ -125,8 +131,9 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
       runTool(
         deps,
         { name: "reply_message", kind: "write", args, uids: [args.uid] },
-        async () =>
-          withMailbox(ctx, args.folder, async (client) => {
+        async () => {
+          const attachment = args.pdf_attachment && validateOutboundPdf(args.pdf_attachment);
+          return withMailbox(ctx, args.folder, async (client) => {
             const original = await fetchOriginal(
               client,
               args.uid,
@@ -151,6 +158,7 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
               subject,
               text: args.body_text,
               html: args.body_html,
+              attachment,
               ...replyThreading(original),
             });
             return stage(
@@ -164,10 +172,12 @@ export function registerSendTools(server: McpServer, deps: ToolDeps): void {
                 body_text: args.body_text,
                 ...(args.body_html ? { body_html: args.body_html } : {}),
                 in_reply_to_uid: args.uid,
+                ...pdfPreview(attachment),
               },
               mime,
             );
-          }),
+          });
+        },
       ),
   );
 
